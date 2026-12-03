@@ -3,18 +3,19 @@ import ctypes
 from ctypes import wintypes
 from datetime import datetime
 import gc
-from itertools import count
+import wave
 import os
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
 
 import numpy as np
+from PIL import Image
 
 from .export import DATE_TIME, json_data, number_text, write_csvs, write_json
 from .logic import (
-    FEEDBACK_MS, FIXATION_MS, INTER_TRIAL_MS, MASK_MS, MAX_TEST_TRIALS, PRACTICE_TRIALS,
-    TARGET_SLOTS, Staircase, background_value, calculate_screen_geometry, estimate_threshold_ms,
+    BLANK_MS, FIXATION_MS, MASK_MS, MAX_TEST_TRIALS, PRACTICE_TRIALS,
+    CENTER_CHOICES, COLORS, FIELD_AXES, SUBTEST_TITLES, center_target, practice_decision, target_slots, training_values, Staircase, background_value, calculate_screen_geometry, estimate_threshold_ms,
     fastest_correct_stimulus_ms, fixed, formal_trial_decision, frames_to_ms, js_round,
     ms_to_frames, round_ms, update_staircase,
 )
@@ -83,7 +84,7 @@ class Display:
     def __init__(self, window, fullscreen):
         from pyglet.window import key, mouse
         from psychopy import logging
-        from .stimuli import FrameTexture, response_images
+        from .stimuli import FrameTexture
 
         self.clock = logging.defaultClock.getTime
         self.window = window
@@ -108,12 +109,25 @@ class Display:
         rect = wintypes.RECT()
         if not self.user32.GetClientRect(hwnd, ctypes.byref(rect)) or self.size != (rect.right, rect.bottom):
             raise RuntimeError('視窗影格與螢幕實體像素不一致')
+        self.resources = ExitStack()
+
+    def prepare_answers(self, mode, review):
+        from .stimuli import response_images
+        self.central, self.axis = [(self.prepare(image, self.resources), boxes)
+                                   for image, boxes in response_images(self.size, mode, review)]
+
+    def ask(self, screen, scripted):
+        origin = self.track_origin()
+        return self.response(screen, 0 if scripted else None, [], origin, self.clock())[0]
+
+    def ask_image(self, content, scripted):
+        image, boxes = content
         with ExitStack() as resources:
-            central, axis, feedback = response_images(self.size)
-            self.central = (self.prepare(central[0], resources), central[1])
-            self.axis = (self.prepare(axis[0], resources), axis[1])
-            self.feedback = {correct: self.prepare(image, resources) for correct, image in feedback.items()}
-            self.resources = resources.pop_all()
+            return self.ask((self.prepare(image, resources), boxes), scripted)
+
+    def message(self, scripted, *lines, choices=('繼續',), background='blue'):
+        from .stimuli import message_image
+        return self.ask_image(message_image(self.size, lines, choices, background), scripted)
 
     def prepare(self, image, resources):
         texture = self.texture(image)
@@ -165,6 +179,7 @@ class Display:
         read_cursor = self.user32.GetCursorPos
         point = wintypes.POINT()
         point_pointer = ctypes.byref(point)
+        self.user32.SetCursorPos(origin.x + self.size[0] // 2, origin.y + self.size[1] // 2)
         self.handle.set_mouse_visible(True)
         self.responding = True
         pressed = None
@@ -191,6 +206,7 @@ class Display:
                 timestamp = self.show_frame(draw)
         finally:
             self.responding = False
+            self.handle.set_mouse_visible(False)
             self.responses.clear()
 
     def wait_until(self, draw, deadline):
@@ -201,18 +217,35 @@ class Display:
         self.resources.close()
 
 
-def trial(display, config, run, geometry, practice, number, rng, noise_rng, scripted, delay, nominal_hz):
+def make_ding(resources):
+    import winsound
+    directory = resources.enter_context(TemporaryDirectory())
+    path = Path(directory) / 'ding.wav'
+    time = np.arange(8820) / 44100
+    samples = np.sin(2 * np.pi * 880 * time) * np.exp(-28 * time)
+    with wave.open(str(path), 'wb') as file:
+        file.setparams((1, 2, 44100, 0, 'NONE', ''))
+        file.writeframes((samples * 14000).astype('<i2').tobytes())
+    resources.callback(winsound.PlaySound, None, 0)
+    return lambda: winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC)
+
+
+def trial(display, config, run, geometry, practice, number, rng, noise_rng, scripted, ding, nominal_hz):
     from .stimuli import noise_image, trial_images
 
     subtest = config['selectedSubtest']
-    target = 'car' if rng.random() > 0.5 else 'truck'
+    training = config['trainingSettings'][str(subtest)] if config['selectedMode'] == 'training' else {}
+    mode = training.get('centerMode', 'identify')
+    target, vehicles = center_target(mode, rng)
     slot = None
     if subtest >= 2:
-        choices = [item for item in TARGET_SLOTS if item.axis in config['selectedAxes']] or TARGET_SLOTS
-        slot = rng.choice(choices)
+        axes = FIELD_AXES[training['field']] if training else config['selectedAxes']
+        slot = rng.choice(target_slots(training.get('ring', 2), axes))
     background = background_value(config['contrastPercent'])
-    fixation, stimulus = trial_images(display.size, geometry, background, target, slot, subtest == 3)
-    frames = run.practiceDurationFrames if practice else run.durationFrames
+    fixation, stimulus = trial_images(display.size, geometry, background, vehicles, slot, subtest == 3,
+                                     peripheral=training.get('vehicle', 'car'), color=COLORS[training.get('color', '白')],
+                                     intensity=training.get('intensity', 255))
+    frames = ms_to_frames(300 if subtest == 3 else 250, run.refreshMs) if practice else run.durationFrames
     origin = display.track_origin()
     stimulus_samples = CursorSamples(frames, origin)
     mask_frames = ms_to_frames(MASK_MS, run.refreshMs)
@@ -223,8 +256,9 @@ def trial(display, config, run, geometry, practice, number, rng, noise_rng, scri
         mask = display.prepare(noise_image(display.size, noise_rng), resources)
         stim = display.prepare(stimulus, resources)
         fix = display.prepare(fixation, resources)
-        if delay:
-            display.wait_until(*delay)
+        blank = display.prepare(Image.new('L', display.size, background), resources)
+        display.wait_until(blank, display.show_frame(blank) + BLANK_MS / 1000)
+        ding()
         tracking_start = display.fixation(fix, run.refreshMs)
         gc_enabled = gc.isenabled()
         gc.disable()
@@ -244,9 +278,9 @@ def trial(display, config, run, geometry, practice, number, rng, noise_rng, scri
             mask_samples.read(index, show(mask))
         actual_ms, dropped = stimulus_timing(onset, mask_onset, frames, run.refreshMs)
         trajectory = []
-        central_script = ('car', 'truck').index(target) if scripted else None
+        central_script = CENTER_CHOICES[mode].index(target) if scripted else None
         chosen, response_start, response_end = display.response(display.central, central_script, trajectory, origin, tracking_start)
-        central = ('car', 'truck')[chosen]
+        central = CENTER_CHOICES[mode][chosen]
         peripheral = None
         if slot is not None:
             peripheral, _, response_end = display.response(
@@ -258,7 +292,7 @@ def trial(display, config, run, geometry, practice, number, rng, noise_rng, scri
     peripheral_correct = peripheral == slot.axis if slot is not None else None
     record = dict(
         dateTime=datetime.now().strftime(DATE_TIME), subtestId=subtest, practice=practice,
-        trialNumber=number, refreshHz=nominal_hz, refreshMs=run.refreshMs, durationFrames=frames,
+        centerMode=mode, trialNumber=number, refreshHz=nominal_hz, refreshMs=run.refreshMs, durationFrames=frames,
         plannedDurationMs=frames_to_ms(frames, run.refreshMs), durationMs=actual_ms, actualDurationMs=actual_ms,
         actualFrameCount=actual_frames, droppedFrameCount=dropped,
         contrast=number_text(config['contrastPercent']) + '%', vehicleVisualAngle=fixed(config['vehicleVisualAngleDeg'], 1) + '°',
@@ -286,9 +320,10 @@ class HiddenSelfTestDisplay(Display):
         return self.clock()
 
 
-def run_experiment(visual, config, *, fullscreen=True, scripted=False, size=(1920, 1080), monitor=None, hidden_test=False):
-    if config['selectedMode'] == 'instruction':
-        raise ValueError('說明模式沒有測驗題目')
+def run_experiment(visual, config, *, fullscreen=True, scripted=False, size=(1920, 1080), monitor=None, hidden_test=False, sound_player=None):
+    mode = config['selectedMode']
+    subtest = config['selectedSubtest']
+    training = config['trainingSettings'][str(subtest)] if mode == 'training' else {}
     if hidden_test and (fullscreen or not scripted):
         raise ValueError('Simulated flip timestamps are only for windowed, scripted self-tests.')
     rng = Random(2806 if scripted else None)
@@ -328,49 +363,113 @@ def run_experiment(visual, config, *, fullscreen=True, scripted=False, size=(192
         aborted = False
         timing_stopped = False
         timing_invalid_repeats = 0
-        delay = None
-        numbers = range(1, PRACTICE_TRIALS + 1) if practice else count(1)
+        blocks = []
+        block = None
+
+        def run_trial(practice):
+            nonlocal timing_invalid_repeats
+            number = len(trials) + 1
+            for attempt in range(MAX_TIMING_RETRIES + 1):
+                try:
+                    record, _ = trial(display, config, run, geometry, practice, number, rng, noise_rng,
+                                      scripted, sound_player, nominal_hz)
+                    record['block'] = block
+                    trials.append(record)
+                    return record
+                except StimulusOverrun:
+                    timing_invalid_repeats += 1
+                    if attempt == MAX_TIMING_RETRIES:
+                        raise CadenceError(TIMING_ERROR)
+
+        def practice_set():
+            display.message(scripted, '接下來四題是練習題。', '按「繼續」開始測驗。')
+            for remaining in range(4, 0, -1):
+                for _ in range(PRACTICE_TRIALS):
+                    run_trial(True)
+                repeat = display.message(scripted, '要重複練習嗎？', choices=('否', '是'))
+                action = practice_decision(remaining, repeat)
+                if action == 'end':
+                    return
+                if action == 'exhausted':
+                    display.message(scripted, '練習次數已用完。', '測驗即將開始。', '請按「繼續」開始測驗。')
+
+        def formal_block():
+            nonlocal aborted
+            display.message(scripted, '按「繼續」開始作業。')
+            while True:
+                update_staircase(run, run_trial(False))
+                done, aborted = formal_trial_decision(run, stop_rule, limit)
+                if done or aborted:
+                    return
+
+        def threshold_for(records):
+            fastest = fastest_correct_stimulus_ms(records, frames_to_ms(run.durationFrames, run.refreshMs))
+            return estimate_threshold_ms(run, records, fastest) if not aborted else fastest
+
         try:
             display.initial_refresh(run.refreshMs)
-            for number in numbers:
-                for attempt in range(MAX_TIMING_RETRIES + 1):
-                    try:
-                        record, response_end = trial(
-                            display, config, run, geometry, practice, number, rng, noise_rng, scripted, delay, nominal_hz,
-                        )
+            display.prepare_answers(training.get('centerMode', 'identify'), mode == 'instruction')
+            if mode == 'instruction':
+                from .stimuli import review_example, trial_images
+                display.message(scripted, f'歡迎進行 Subtest {subtest} 測驗', '按「繼續」開始測驗。')
+                for target in ('car', 'truck'):
+                    slot = rng.choice(target_slots(2, (0, 1, 2, 6, 7))) if subtest >= 2 else None
+                    _, example = trial_images(display.size, geometry, background_value(config['contrastPercent']),
+                                              (target,), slot, subtest == 3)
+                    display.ask_image(review_example(example, target, slot is not None), scripted)
+                display.ask(display.central, scripted)
+                if subtest >= 2:
+                    display.ask(display.axis, scripted)
+                return None
+            if sound_player is None:
+                sound_player = (lambda: None) if scripted else make_ding(resources)
+            if practice or training.get('warmup'):
+                practice_set()
+            if mode == 'formal':
+                formal_block()
+            if training:
+                for block in range(1, training['blocks'] + 1):
+                    run = Staircase(run.refreshMs)
+                    start = len(trials)
+                    if subtest == 1:
+                        formal_block()
+                    else:
+                        run.durationFrames = ms_to_frames(training['speed'], run.refreshMs)
+                        for _ in range(16):
+                            run_trial(False)
+                    records = trials[start:]
+                    correct = sum(t['correct'] for t in records)
+                    threshold = threshold_for(records) if subtest == 1 else None
+                    text = f'{threshold} ms' if subtest == 1 else f'16 題中答對 {correct} 題'
+                    date = datetime.now().strftime(DATE_TIME)
+                    blocks.append(dict(block=block, dateTime=date, correct=correct, total=len(records),
+                                       thresholdMs=threshold, resultText=text))
+                    display.message(scripted, f'第 {block} / {training["blocks"]} 區塊結果', f'測驗日期：{date}',
+                                    f'測驗類型：{SUBTEST_TITLES[subtest-1].split(" (")[0]}', f'測驗結果：{text}',
+                                    *(f'{label}：{value}' for key, label, value in training_values(training, subtest)
+                                      if key not in ('blocks', 'warmup')), background='black')
+                    if aborted:
                         break
-                    except StimulusOverrun:
-                        timing_invalid_repeats += 1
-                        delay = None
-                        if attempt == MAX_TIMING_RETRIES:
-                            raise CadenceError(TIMING_ERROR)
-                trials.append(record)
-                if practice:
-                    feedback = display.feedback[record['correct']]
-                    delay = feedback, display.show_frame(feedback) + FEEDBACK_MS / 1000
-                    continue
-                update_staircase(run, record)
-                done, aborted = formal_trial_decision(run, stop_rule, limit)
-                if done:
-                    break
-                response_draw = display.axis[0] if config['selectedSubtest'] >= 2 else display.central[0]
-                delay = response_draw, response_end + INTER_TRIAL_MS / 1000
-                if aborted:
-                    display.wait_until(*delay)
-                    break
-            if practice:
-                display.wait_until(*delay)
+        except Aborted:
+            if not training:
+                raise
+            aborted = True
         except CadenceError:
+            if mode == 'instruction':
+                raise
             aborted = timing_stopped = True
-        if timing_stopped:
-            fastest = fastest_correct_stimulus_ms(trials) or None
+        if training and block and len(blocks) < block:
+            trials = [t for t in trials if t['block'] != block]
+        fastest = fastest_correct_stimulus_ms(trials) or None
+        if training:
+            threshold = blocks[-1]['thresholdMs'] if blocks else None
+        elif timing_stopped:
             threshold = None
         else:
-            fallback = frames_to_ms(run.durationFrames, run.refreshMs)
-            fastest = fastest_correct_stimulus_ms(trials, fallback)
-            threshold = estimate_threshold_ms(run, trials, fastest) if not practice and not aborted else fastest
+            fastest = fastest or frames_to_ms(run.durationFrames, run.refreshMs)
+            threshold = fastest if practice else threshold_for(trials)
         return dict(
-            trials=trials, geometry=geometry, refreshMs=run.refreshMs, refreshHz=nominal_hz,
+            blocks=blocks, trials=trials, geometry=geometry, refreshMs=run.refreshMs, refreshHz=nominal_hz,
             thresholdMs=threshold, fastestMs=fastest, aborted=aborted,
             timingStopped=timing_stopped, timingInvalidRepeats=timing_invalid_repeats,
         )

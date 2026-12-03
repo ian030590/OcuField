@@ -7,6 +7,59 @@ ARROWS = tuple('↑↗→↘↓↙←↖')
 AXES = tuple(range(8))
 COMPASS = (7, 0, 1, 6, None, 2, 5, 4, 3)
 VEHICLES = {'car': '汽車', 'truck': '卡車'}
+ANSWERS = dict(VEHICLES, present='有', absent='沒有', same='相同', different='不同')
+CENTER_CHOICES = dict(identify=('car', 'truck'), present_absent=('present', 'absent'),
+                      same_different=('same', 'different'))
+FIELD_AXES = {'上': (6, 7, 0, 1, 2), '左': (4, 5, 6, 7, 0), '左上': (6, 7, 0),
+              '左下': (4, 5, 6), '全部': AXES, '下': (2, 3, 4, 5, 6), '右': (0, 1, 2, 3, 4),
+              '右上': (0, 1, 2), '右下': (2, 3, 4)}
+COLORS = {'白': (255, 255, 255), '藍': (0, 0, 255), '紅': (255, 0, 0), '綠': (0, 255, 0),
+          '黃': (255, 255, 0), '灰': (192, 192, 192)}
+CENTER_MODES = dict(present_absent='有無', identify='辨識', same_different='異同')
+# Each setting has a label, minimum subtest and choices in dialog order.
+TRAINING_FIELDS = {
+    'centerMode': ('中央目標', 1, CENTER_MODES),
+    'blocks': ('區塊數', 1, {n: str(n) for n in range(1, 10)}),
+    'warmup': ('暖身練習', 1, {True: '是', False: '否'}),
+    'ring': ('訓練環', 2, {2: '外環', 1: '中環', 0: '內環'}),
+    'speed': ('訓練速度', 2, {ms: f'{ms} ms' for ms in range(50, 451, 50)}),
+    'vehicle': ('周邊車型', 2, {'truck': '卡車', 'car': '汽車'}),
+    'field': ('限制視野', 2, {key: key for key in FIELD_AXES}),
+    'color': ('車輛顏色', 2, {key: key for key in COLORS}),
+    'intensity': ('干擾物強度', 3, {255: '正常', 105: '暗'}),
+}
+
+
+def training_defaults(subtest):
+    return dict(centerMode='present_absent' if subtest == 1 else 'identify', blocks=1,
+                warmup=subtest == 1, ring=2, speed=50 if subtest == 1 else 350,
+                vehicle='truck', field='全部', color='白', intensity=255)
+
+
+def training_values(settings, subtest):
+    for key, (label, minimum, options) in TRAINING_FIELDS.items():
+        yield key, label, options[settings[key]] if subtest >= minimum else '-'
+
+
+def center_target(mode, rng):
+    answer = rng.choice(CENTER_CHOICES[mode])
+    if mode == 'identify':
+        return answer, (answer,)
+    if answer == 'absent':
+        return answer, ()
+    first = rng.choice(('car', 'truck'))
+    if mode == 'present_absent':
+        return answer, (first,)
+    other = 'truck' if first == 'car' else 'car'
+    return answer, (first, first if answer == 'same' else other)
+
+
+def practice_decision(remaining, repeat):
+    if not repeat:
+        return 'end'
+    return 'repeat' if remaining > 1 else 'exhausted'
+
+
 SUBTEST_NAMES = ('Processing Speed', 'Divided Attention', 'Selective Attention')
 SUBTEST_TITLES = tuple(
     f'Subtest {i} {title} ({name})'
@@ -18,14 +71,12 @@ INSTRUCTIONS = (
     '看著中央方框。刺激出現後，在三角形干擾物中辨識中央車輛，並選出周邊目標方向。',
 )
 
-PRACTICE_TRIALS = 5
+PRACTICE_TRIALS = 4
 MIN_DURATION_FRAMES = 1
 MAX_DURATION_MS = 500
 PRACTICE_DURATION_MS = 250
-FIXATION_MS = 1000
-MASK_MS = 500
-INTER_TRIAL_MS = 250
-FEEDBACK_MS = 850
+BLANK_MS = FIXATION_MS = 1500
+MASK_MS = 1000
 START_STEP_MS = 50
 MIN_STEP_FRAMES = 1
 OUTER_RING = 2
@@ -55,6 +106,10 @@ SLOTS = tuple(
     for i in range(8 * spacing)
 )
 TARGET_SLOTS = tuple(slot for slot in SLOTS if slot.isTargetCandidate)
+
+
+def target_slots(ring, axes):
+    return tuple(s for s in SLOTS if s.ring == ring and s.axis is not None and s.axis in axes)
 
 
 def calculate_screen_geometry(width, height, distance, target, vehicle, pixels=(1920, 1080)):
@@ -102,18 +157,24 @@ class RenderedEccentricity:
     fit_distance_cm: float
 
 
-def rendered_eccentricity(geometry, set_angle_deg, viewing_distance_cm):
+def rendered_eccentricity(geometry, set_angle_deg, viewing_distance_cm, ring=OUTER_RING):
     limit_px = stage_dimensions(geometry['screenWidthPx'], geometry['screenHeightPx'])['radii'][OUTER_RING]
-    rendered_px = min(limit_px, geometry['radiusPx'])
+    rendered_px = stage_dimensions(geometry['screenWidthPx'], geometry['screenHeightPx'], geometry)['radii'][ring]
     ppcm = geometry['ppcm']
     limit_cm = limit_px / ppcm
     actual_deg = degrees(atan((rendered_px / ppcm) / viewing_distance_cm))
     return RenderedEccentricity(
         actual_deg=actual_deg,
-        clamped=set_angle_deg > actual_deg + 0.005,
+        clamped=set_angle_deg > degrees(atan((min(limit_px, geometry['radiusPx']) / ppcm) / viewing_distance_cm)) + 0.005,
         render_limit_deg=degrees(atan(limit_cm / viewing_distance_cm)),
         fit_distance_cm=limit_cm / tan(radians(set_angle_deg)),
     )
+
+
+def result_eccentricity(config, geometry):
+    subtest = config['selectedSubtest']
+    ring = config['trainingSettings'][str(subtest)]['ring'] if config['selectedMode'] == 'training' and subtest >= 2 else OUTER_RING
+    return rendered_eccentricity(geometry, config['targetVisualAngleDeg'], config['viewingDistanceCm'], ring)
 
 
 def js_round(value):

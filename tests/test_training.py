@@ -1,0 +1,74 @@
+from random import Random
+
+from ocufield.logic import AXES, FIELD_AXES, center_target, practice_decision, target_slots, training_defaults
+from ocufield.storage import validate_config
+
+
+def test_field_and_ring_slots():
+    expected = dict(上='67012', 左='45670', 左上='670', 左下='456', 全部='01234567',
+                    下='23456', 右='01234', 右上='012', 右下='234')
+    assert FIELD_AXES == {key: tuple(map(int, axes)) for key, axes in expected.items()}
+    for ring in (0, 1, 2):
+        slots = target_slots(ring, AXES)
+        assert [(s.ring, s.axis, s.angleDeg) for s in slots] == [(ring, a, -90 + a*45) for a in AXES]
+        assert {s.axis for s in target_slots(ring, FIELD_AXES['右上'])} == {0, 1, 2}
+
+
+def test_config_defaults_and_fallbacks():
+    cfg = validate_config(dict(selectedMode='training', trainingSettings={
+        '1': {'blocks': True, 'warmup': 0, 'color': [], 'speed': 500},
+        '2': {'ring': 0, 'blocks': 9, 'intensity': 7}, '3': None}))
+    assert cfg['selectedMode'] == 'training'
+    settings = cfg['trainingSettings']
+    assert settings['1'] == training_defaults(1)
+    assert (settings['1']['centerMode'], settings['1']['warmup'], settings['1']['speed']) == ('present_absent', True, 50)
+    assert settings['2'] == dict(training_defaults(2), ring=0, blocks=9)
+    assert settings['3'] == dict(centerMode='identify', warmup=False, ring=2, blocks=1, speed=350,
+                                 field='全部', vehicle='truck', color='白', intensity=255)
+    assert validate_config(cfg) == cfg
+
+
+def test_center_drawings_match_answers():
+    rng = Random(4)
+    for mode, answers in [('present_absent', {'present', 'absent'}), ('same_different', {'same', 'different'})]:
+        seen = set()
+        for _ in range(80):
+            answer, vehicles = center_target(mode, rng)
+            seen.add(answer)
+            assert set(vehicles) <= {'car', 'truck'}
+            if mode == 'present_absent':
+                assert len(vehicles) == int(answer == 'present')
+            else:
+                assert len(vehicles) == 2 and (vehicles[0] == vehicles[1]) == (answer == 'same')
+        assert seen == answers
+
+
+def test_practice_repeat_decision():
+    assert [practice_decision(n, True) for n in (4, 3, 2, 1)] == ['repeat'] * 3 + ['exhausted']
+    assert all(practice_decision(n, False) == 'end' for n in (4, 3, 2, 1))
+
+
+def test_escape_discards_only_incomplete_training_block(monkeypatch):
+    from types import SimpleNamespace
+    from ocufield import experiment
+    config = validate_config(dict(selectedSubtest=2, selectedMode='training'))
+    config['trainingSettings']['2'].update(blocks=2, warmup=True)
+    display = SimpleNamespace(size=(640, 480), close=lambda: None, prepare_answers=lambda *_: None,
+                              initial_refresh=lambda *_: None, message=lambda *_, **kwargs: 0)
+    monkeypatch.setattr(experiment, 'Display', lambda *_: display)
+    monkeypatch.setattr(experiment, 'verify_pixels', lambda _: None)
+    monkeypatch.setattr(experiment, 'monitor_refresh_hz', lambda _: 60)
+
+    def trial(display, config, run, geometry, practice, number, *args):
+        if number == 23:
+            raise experiment.Aborted
+        if not practice:
+            assert run.durationFrames == 21
+        return dict(practice=practice, trialNumber=number, correct=True, durationMs=350), None
+
+    monkeypatch.setattr(experiment, 'trial', trial)
+    visual = SimpleNamespace(Window=lambda **_: SimpleNamespace(_hw_handle=1, close=lambda: None))
+    result = experiment.run_experiment(visual, config, fullscreen=False, scripted=True)
+    assert result['aborted'] and not result['timingStopped']
+    assert [(b['block'], b['correct'], b['total'], b['thresholdMs']) for b in result['blocks']] == [(1, 16, 16, None)]
+    assert [t['block'] for t in result['trials']] == [None]*4 + [1]*16

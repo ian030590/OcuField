@@ -35,7 +35,7 @@ def test_csv_format(subtest, mode, pixels, actual, clamped):
         ]
         raw_data, stat_data = raw.read_bytes(), stats.read_bytes()
         raw_header, _, _ = raw_data.partition(b'\r\n')
-        assert raw_header == codecs.BOM_UTF8 + (RAW_HEADER + ',實際周邊偏心視角 (度)').encode()
+        assert raw_header == codecs.BOM_UTF8 + (RAW_HEADER + ',實際周邊偏心視角 (度),訓練區塊,中央目標模式').encode()
         assert stat_data.startswith(codecs.BOM_UTF8 + f'{STAT_HEADER}\r\n'.encode())
         for data in (raw_data, stat_data):
             assert b'\n' not in data.replace(b'\r\n', b'')
@@ -52,12 +52,12 @@ def test_csv_format(subtest, mode, pixels, actual, clamped):
         )
 
         raw_rows = list(csv.reader(io.StringIO(raw_data.decode('utf-8-sig'))))
-        assert [row[-1] for row in raw_rows[1:]] == [actual + '°'] * len(result['trials'])
+        assert [row[-3] for row in raw_rows[1:]] == [actual + '°'] * len(result['trials'])
         row = raw_rows[1]
         assert row[0] == '編號,"A"\r\nB'
         assert row[7:12] == ['50.01', '50.5', '6', '0', '120']
         assert row[18] == ('0' if subtest == 3 else 'N/A')
-        assert json.loads(row[-2]) == [{'x': 4, 'y': 8, 't': 1}]
+        assert json.loads(row[-4]) == [{'x': 4, 'y': 8, 't': 1}]
         assert write_csvs(Path(tmp), config, result, WHEN) == (raw, stats)
         with pytest.raises(FileExistsError):
             write_csvs(Path(tmp), dict(config, subjectId='DIFFERENT'), result, WHEN)
@@ -69,7 +69,7 @@ def test_json_export_keys():
     assert tuple(exported) == (
         'experiment', 'version', 'date_time', 'subjectId', 'subtestId', 'contrast',
         'targetVisualAngle', 'vehicleVisualAngle', 'final_rt', 'refreshHz', 'refreshMs',
-        'timing_invalid_repeats', 'timing_stopped', 'trials', 'actualTargetVisualAngle', 'eccentricityClamped',
+        'timing_invalid_repeats', 'timing_stopped', 'trials', 'blocks', 'actualTargetVisualAngle', 'eccentricityClamped',
     )
     row = exported['trials'][0]
     assert tuple(row) == (
@@ -77,7 +77,7 @@ def test_json_export_keys():
         'planned_duration_ms', 'duration_frames', 'actual_frame_count', 'dropped_frame_count',
         'trial_contrast', 'vehicle_size', 'central_vehicle', 'peripheral_vehicle', 'central_vehicle_click',
         'central_is_correct', 'peripheral_vehicle_click', 'peripheral_is_correct', 'final_rt',
-        'user_reaction_time_ms', 'mouse_trajectory', 'actual_target_visual_angle',
+        'user_reaction_time_ms', 'mouse_trajectory', 'actual_target_visual_angle', 'block', 'centerMode', 'practice',
     )
     assert row['trial_rt'] == 50.5
     assert row['user_reaction_time_ms'] == 202
@@ -109,3 +109,21 @@ def sample(subtest, mode, pixels=(1920, 1080)):
         geometry=calculate_screen_geometry(53.1, 29.9, 50, 15, 2.5, pixels),
     )
     return config, result
+
+
+def test_training_export_labels():
+    from ocufield.export import RAW_HEADERS, raw_rows, stat_rows
+    from ocufield.logic import rendered_eccentricity
+    config, result = sample(2, 'training')
+    result['blocks'] = [dict(block=1, dateTime='2026-02-03', resultText='16 題中答對 8 題')]
+    for trial in result['trials']:
+        trial.update(block=1, centerMode='same_different', centralTarget='same', centralResponse='different')
+    row = next(csv.reader([','.join(next(raw_rows(config, result, WHEN, '15°')))]))
+    assert RAW_HEADERS[-2:] == ('訓練區塊', '中央目標模式')
+    assert row[15:17] == ['相同', '不同'] and row[-2:] == ['1', '異同']
+    exported = json_data(config, result, WHEN)
+    assert exported['trials'][0]['central_vehicle'] == 'same'
+    assert exported['trials'][0]['central_vehicle_click'] == 'different'
+    ecc = rendered_eccentricity(result['geometry'], 15, 50)
+    stats = {code: value for _, code, value, _, _ in stat_rows(config, result, WHEN, ecc)}
+    assert stats['test_mode'] == '訓練模式 (Training)' and stats['training_block_1'] == '16 題中答對 8 題'

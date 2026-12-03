@@ -9,9 +9,10 @@ from string import ascii_uppercase, digits
 from tempfile import NamedTemporaryFile
 import uuid
 
-from .logic import AXES
+from .logic import AXES, TRAINING_FIELDS, training_defaults
 
 DEFAULTS = dict(
+    trainingSettings={str(n): training_defaults(n) for n in (1, 2, 3)},
     selectedSubtest=1, selectedMode='formal', stopConditionType='adaptive_80',
     selectedTrialCount=48, selectedAxes=list(AXES), screenWidthCm=53.1,
     screenHeightCm=29.9, viewingDistanceCm=50, targetVisualAngleDeg=15.0,
@@ -32,12 +33,12 @@ def config_path():
 
 
 def validate_config(data):
-    config = dict(DEFAULTS, selectedAxes=list(AXES))
+    config = dict(DEFAULTS, selectedAxes=list(AXES), trainingSettings={str(n): training_defaults(n) for n in (1, 2, 3)})
     if not isinstance(data, dict):
         return config
     for key, options in (
         ('selectedSubtest', (1, 2, 3)),
-        ('selectedMode', ('formal', 'practice', 'instruction')),
+        ('selectedMode', ('formal', 'practice', 'instruction', 'training')),
         ('stopConditionType', ('adaptive_80', 'fixed_trials')),
     ):
         if type(data.get(key)) is not bool and data.get(key) in options:
@@ -48,9 +49,18 @@ def validate_config(data):
         config['selectedTrialCount'] = count
     axes = data.get('selectedAxes')
     if isinstance(axes, list):
-        valid = [axis for axis in axes if type(axis) in (float, int) and 0 <= axis <= 7]
+        valid = [axis for axis in axes if type(axis) in (float, int) and axis in AXES]
         if valid:
             config['selectedAxes'] = valid
+    stored = data.get('trainingSettings')
+    if isinstance(stored, dict):
+        for n, settings in config['trainingSettings'].items():
+            values = stored.get(n)
+            if isinstance(values, dict):
+                for key, (_, _, options) in TRAINING_FIELDS.items():
+                    value = values.get(key)
+                    if type(value) is type(settings[key]) and value in options:
+                        settings[key] = value
     for key, (minimum, maximum) in RANGES.items():
         value = data.get(key)
         if type(value) in (float, int) and minimum <= value <= maximum:

@@ -62,11 +62,11 @@ def graphics(monkeypatch):
     return SimpleNamespace(gl=gl, info=info, visual=visual, display=display, events=events)
 
 
-@pytest.mark.parametrize('mode', ['formal', 'practice'])
+@pytest.mark.parametrize('mode', ['formal', 'practice', 'instruction'])
 def test_real_run_reads_and_clears_only_the_back_buffer_before_first_flip(graphics, mode):
     config = validate_config(dict(selectedMode=mode))
     with pytest.raises(experiment.Aborted):
-        experiment.run_experiment(graphics.visual, config, fullscreen=False)
+        experiment.run_experiment(graphics.visual, config, fullscreen=False, sound_player=lambda: None)
     assert graphics.events == [
         ('draw buffer', graphics.gl.GL_BACK), ('read buffer', graphics.gl.GL_BACK),
         'read pixels', 'texture closed', 'clear', 'flip', 'display closed', 'window closed',

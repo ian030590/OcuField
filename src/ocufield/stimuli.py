@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from pyglet import gl
 
-from .logic import AXES, SLOTS, VEHICLE_HEIGHT, VEHICLE_WIDTH, stage_dimensions
+from .logic import ANSWERS, AXES, CENTER_CHOICES, SLOTS, VEHICLE_HEIGHT, VEHICLE_WIDTH, stage_dimensions
 
 SUPERSAMPLE = 4
 
@@ -96,13 +96,13 @@ def gray(level):
     return (level, level, level, 255)
 
 
-def vehicle(image, x, y, target, scale, background, *, choice=False):
+def vehicle(image, x, y, target, scale, background, *, choice=False, color=(255, 255, 255)):
     body, left, right = ((CHOICE_BODY, CHOICE_LEFT_WINDOW, CHOICE_RIGHT_WINDOW)
                          if choice else (VEHICLE_BODY, LEFT_WINDOW, RIGHT_WINDOW))
-    parts = [(body[target], gray(255)), (right, gray(background))]
+    parts = [(body[target], color), (right, gray(background))]
     if target == 'car':
         parts.append((left, gray(background)))
-    parts.extend((wheel, gray(255)) for wheel in WHEELS)
+    parts.extend((wheel, color) for wheel in WHEELS)
     paint(image, [
         ([(x + (a - VEHICLE_WIDTH / 2) * scale, y + (b - VEHICLE_HEIGHT / 2) * scale)
           for a, b in path], color)
@@ -119,7 +119,7 @@ def center_box(image, x, y, size, border, background):
     paint(image, [(square(x, y, size), gray(255)), (square(x, y, size - border * 2), gray(background))])
 
 
-def triangle(image, x, y, width, height, stroke, background):
+def triangle(image, x, y, width, height, stroke, background, intensity):
     half = width / 2
     slope = hypot(half, height)
 
@@ -128,20 +128,27 @@ def triangle(image, x, y, width, height, stroke, background):
         top = y - height / 2 - offset
         return [(x - edge, top), (x + edge, top), (x, y + height / 2 + offset * slope / half)]
 
-    shapes = [(outline(stroke / 2), gray(255))]
+    shapes = [(outline(stroke / 2), gray(intensity))]
     inside = outline(-stroke / 2)
     if inside[0][0] < inside[1][0] and inside[0][1] < inside[2][1]:
         shapes.append((inside, gray(background)))
     paint(image, shapes)
 
 
-def trial_images(size, geometry, background, target, target_slot, distractors):
+def trial_images(size, geometry, background, vehicles, target_slot, distractors, *,
+                 peripheral="car", color=(255, 255, 255), intensity=255):
     fixation = Image.new('L', size, background)
     metric = stage_dimensions(*size, geometry)
     cx, cy = (d / 2 for d in size)
-    center_box(fixation, cx, cy, metric['centerBoxSize'], metric['centerBoxBorder'], background)
-    stimulus = fixation.copy()
-    vehicle(stimulus, cx, cy, target, metric['vehicleScale'], background)
+    scale = metric['vehicleScale']
+    box_size = metric['centerBoxSize']
+    if len(vehicles) == 2:
+        box_size = max(box_size, (2 * VEHICLE_HEIGHT + 10) * scale + 2 * metric['centerBoxBorder'])
+    center_box(fixation, cx, cy, box_size, metric['centerBoxBorder'], background)
+    stimulus = fixation.convert('RGB') if color != (255, 255, 255) else fixation.copy()
+    for index, target in enumerate(vehicles):
+        offset = (index - (len(vehicles) - 1) / 2) * (VEHICLE_HEIGHT + 4) * scale
+        vehicle(stimulus, cx, cy + offset, target, scale, background)
     if target_slot is not None:
         for slot in SLOTS:
             if slot != target_slot and not distractors:
@@ -150,10 +157,10 @@ def trial_images(size, geometry, background, target, target_slot, distractors):
             radius = metric['radii'][slot.ring]
             x, y = cx + cos(angle) * radius, cy + sin(angle) * radius
             if slot == target_slot:
-                vehicle(stimulus, x, y, 'car', metric['vehicleScale'], background)
+                vehicle(stimulus, x, y, peripheral, scale, background, color=color)
             else:
                 triangle(stimulus, x, y, metric['distractorWidth'], metric['distractorHeight'],
-                         metric['distractorStroke'], background)
+                         metric['distractorStroke'], background, intensity)
     return fixation, stimulus
 
 
@@ -162,52 +169,83 @@ def noise_image(size, rng):
     return Image.fromarray(pixels)
 
 
-def response_images(size):
+def font(size):
+    return ImageFont.truetype(str(Path(os.environ['WINDIR']) / 'Fonts' / 'msjhbd.ttc'), max(10, round(min(size) * .035)))
+
+
+def lines(image, captions, x, y, color='white', anchor='mm'):
+    draw = ImageDraw.Draw(image)
+    face = font(image.size)
+    for index, text in enumerate(captions):
+        draw.text((x, y + index * min(image.size) * .055), text, font=face, anchor=anchor, fill=color)
+
+
+def button(image, x, y, width, height, text):
+    l, t, r, b = x - width / 2, y - height / 2, x + width / 2, y + height / 2
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((l, t, r, b), fill=(192, 192, 192))
+    for i in range(3):
+        draw.line((l+i, t+i, r-i, t+i, r-i, b-i), fill=(248, 248, 255))
+        draw.line((r-i, b-i, l+i, b-i, l+i, t+i), fill=(105, 105, 105))
+    lines(image, [text], x, y, 'black')
+    return l, t, r, b
+
+
+def message_image(size, captions, choices=('繼續',), background='blue'):
+    image = Image.new('RGB', size, background)
+    w, h = size
+    base = min(size)
+    lines(image, captions, w / 2, h / 2 - (len(captions) + 1) * base * .0275)
+    y = h / 2 + (len(captions) + 1) * base * .0275 + base * .065
+    boxes = [button(image, w / 2 + (i - (len(choices)-1)/2) * base * .28, y,
+                    base * .22, base * .09, text) for i, text in enumerate(choices)]
+    return image, boxes
+
+
+def review_example(stimulus, target, peripheral):
+    image = stimulus.convert('RGB')
+    w, h = image.size
+    base = min(image.size)
+    captions = [f'這是「{ANSWERS[target]}」的範例。', '請仔細看這個物體。']
+    if peripheral:
+        captions.append('請注意方框外的物體。')
+    lines(image, captions, w / 2, h * .69, 'yellow')
+    return image, [button(image, w - base * .14, h - base * .065, base * .23, base * .09, '繼續')]
+
+
+def response_images(size, mode='identify', review=False):
     width, height = size
     cx, cy = width / 2, height / 2
     base = min(size)
-    font_file = Path(os.environ['WINDIR']) / 'Fonts' / 'msjhbd.ttc'
     central = Image.new('RGB', size)
-    central_draw = ImageDraw.Draw(central)
-    vehicle_hits = []
-    button_width = (min(width, 520) - 16) / 2
-    for index, target in enumerate(('car', 'truck')):
-        x = cx + (index - 0.5) * (button_width + 16)
-        box = (x - button_width / 2, cy - 38, x + button_width / 2, cy + 38)
-        central_draw.rounded_rectangle(box, radius=10, outline='white', width=2)
-        vehicle(central, x, cy, target, 54 / VEHICLE_WIDTH, 0, choice=True)
-        vehicle_hits.append(box)
-
+    questions = dict(identify='白色方框內出現的是哪一個物體？', present_absent='方框內有出現物體嗎？',
+                     same_different='兩個物體相同還是不同？')
+    if review:
+        lines(central, ['每次呈現後，', '您將會被問到下列問題。'], cx, cy - base * .34, 'yellow')
+    lines(central, [questions[mode]], cx, cy - base * .13)
+    hits = []
+    for index, key in enumerate(CENTER_CHOICES[mode]):
+        x = cx + (index - .5) * base * .33
+        if mode == 'identify':
+            box = (x-base*.15, cy-base*.06, x+base*.15, cy+base*.06)
+            ImageDraw.Draw(central).rounded_rectangle(box, radius=8, outline='white', width=2)
+            vehicle(central, x, cy, key, base * .11 / VEHICLE_WIDTH, 0, choice=True)
+        else:
+            box = button(central, x, cy, base * .3, base * .12, ANSWERS[key])
+        hits.append(box)
     axis_pad = Image.new('RGB', size)
-    axis_draw = ImageDraw.Draw(axis_pad)
-    axis_font = ImageFont.truetype(str(font_file), max(16, min(24, floor(base * 0.024))))
-    radius = base * 0.4464
-    centers = [
-        (cx + cos(radians(-90 + axis * 45)) * radius, cy + sin(radians(-90 + axis * 45)) * radius)
-        for axis in AXES
-    ]
-    for x, y in centers:
-        axis_draw.line((cx, cy, x, y), fill='#454856')
-    half = base * 0.1018 / 2
-    axis_draw.rectangle((cx - half, cy - half, cx + half, cy + half),
-                        fill='black', outline='white', width=max(2, round(base * 0.0028)))
-    half = max(23, half)
+    draw = ImageDraw.Draw(axis_pad)
     axis_hits = []
-    for axis, (x, y) in enumerate(centers, 1):
-        box = (x - half, y - half, x + half, y + half)
-        axis_draw.rectangle(box, fill='white', outline='#d9d9d9')
-        axis_draw.text((x, y), str(axis), font=axis_font, anchor='mm', fill='black')
-        axis_hits.append(box)
-
-    feedback_font = ImageFont.truetype(str(font_file), 36)
-    feedback = {}
-    feedback[True] = Image.new('RGB', size)
-    ImageDraw.Draw(feedback[True]).line(
-        [(cx - 10, cy), (cx - 3, cy + 8), (cx + 11, cy - 9)], fill='#4ade80', width=4, joint='curve',
-    )
-    feedback[False] = Image.new('RGB', size)
-    ImageDraw.Draw(feedback[False]).text((cx, cy), '×', font=feedback_font, anchor='mm', fill='#ef4444')
-    return (central, vehicle_hits), (axis_pad, axis_hits), feedback
+    for axis in AXES:
+        angle = radians(-90 + axis * 45)
+        x, y = cx + cos(angle) * base * .44, cy + sin(angle) * base * .44
+        draw.line((cx, cy, x, y), fill='white')
+        axis_hits.append(button(axis_pad, x, y, base * .09, base * .09, str(axis+1)))
+    center_box(axis_pad, cx, cy, base * .10, 2, 0)
+    lines(axis_pad, ['周邊物體出現在', '哪一條輻射線上？'], base*.02, base*.04, anchor='lm')
+    if review:
+        hits = axis_hits = [(0, 0, width, height)]
+    return (central, hits), (axis_pad, axis_hits)
 
 
 class FrameTexture:

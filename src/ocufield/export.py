@@ -2,8 +2,8 @@ from datetime import datetime
 import json
 
 from .logic import (
-    INSTRUCTIONS, SUBTEST_NAMES, SUBTEST_TITLES, VEHICLES, direction_name,
-    direction_stats, fixed, js_round, percent, rendered_eccentricity, round_ms,
+    INSTRUCTIONS, SUBTEST_NAMES, SUBTEST_TITLES, ANSWERS, CENTER_MODES, FIELD_AXES, training_values, direction_name,
+    direction_stats, fixed, js_round, percent, result_eccentricity, round_ms,
 )
 from .storage import write_file
 
@@ -13,7 +13,7 @@ RAW_HEADERS = (
     '螢幕更新率 (Hz)', '對比度 (%)', '車輛大小視角 (度)', '周邊偏心視角 (度)',
     '中央目標種類', '中央作答選擇', '中央作答正確', '周邊目標方位代碼', '周邊目標方位名稱',
     '周邊作答選擇代碼', '周邊作答選擇名稱', '周邊作答正確', '本題整體判定', '作答反應時間 (ms)',
-    '滑鼠軌跡取樣數', '滑鼠軌跡數據 (JSON)', '實際周邊偏心視角 (度)',
+    '滑鼠軌跡取樣數', '滑鼠軌跡數據 (JSON)', '實際周邊偏心視角 (度)', '訓練區塊', '中央目標模式',
 )
 STAT_HEADERS = ('參數項目', '參數代碼', '設定數值', '單位', '詳細說明')
 DATE_TIME = '%Y-%m-%d %H:%M:%S'
@@ -54,13 +54,14 @@ def raw_rows(config, result, when, actual_angle):
             number_text(trial.get('actualFrameCount') or trial.get('durationFrames') or 0),
             number_text(trial.get('droppedFrameCount') or 0), number_text(trial.get('refreshHz') or result['refreshHz']),
             escape(trial['contrast']), escape(trial['vehicleVisualAngle']), escape(target_angle),
-            escape(VEHICLES.get(trial['centralTarget'], trial['centralTarget'])),
-            escape(VEHICLES.get(trial['centralResponse'], trial['centralResponse'])),
+            escape(ANSWERS.get(trial['centralTarget'], trial['centralTarget'])),
+            escape(ANSWERS.get(trial['centralResponse'], trial['centralResponse'])),
             escape(truth(trial['centralCorrect'])), escape('N/A' if axis is None else axis),
             escape(direction_name(axis, '無周邊目標')), escape('N/A' if response is None else response),
             escape(direction_name(response, '無周邊作答')), escape(truth(trial['peripheralCorrect'], 'N/A')),
             escape(truth(trial['correct'], 'FALSE')), number_text(js_round(trial['responseTimeMs'])),
             number_text(len(trajectory)), escape(json.dumps(trajectory, separators=(',', ':'))), escape(actual_angle),
+            escape(trial.get('block')), escape(CENTER_MODES[trial.get('centerMode', 'identify')]),
         )
 
 
@@ -74,12 +75,13 @@ def stat_rows(config, result, when, eccentricity):
     peripheral = [t for t in formal if t.get('peripheralAxis') is not None]
     peri_accuracy = percent(sum(t['peripheralCorrect'] for t in peripheral), len(peripheral))
     rt = js_round(sum(t['responseTimeMs'] for t in formal) / total) if total else 0
-    axes = config['selectedAxes']
+    training = config['trainingSettings'][str(subtest)] if config['selectedMode'] == 'training' else {}
+    axes = FIELD_AXES[training['field']] if training else config['selectedAxes']
     enabled = '、'.join(direction_name(axis, '') for axis in axes)
     axis_codes = ', '.join(map(number_text, axes))
     mode = config['selectedMode']
     stop = config['stopConditionType']
-    mode_label = dict(formal='正式紀錄 (Formal)', practice='練習模式 (Practice)', instruction='說明模式 (Instruction)')[mode]
+    mode_label = dict(formal='正式紀錄 (Formal)', practice='練習模式 (Practice)', instruction='說明模式 (Instruction)', training='訓練模式 (Training)')[mode]
     count = number_text(config['selectedTrialCount'])
     stop_label = '80%信度自適應階梯 (Adaptive 80%)' if stop == 'adaptive_80' else f'固定題數 ({count} 題)'
     resolution = f"{geometry['screenWidthPx']} × {geometry['screenHeightPx']}"
@@ -132,13 +134,19 @@ def stat_rows(config, result, when, eccentricity):
     yield ('周邊偏心視角受限', 'eccentricity_clamped', truth(eccentricity.clamped), '-',
            '設定視角與實際視角相差超過 0.005 度')
 
+    if training:
+        for key, label, value in training_values(training, subtest):
+            yield label, 'training_' + key, value, '-', '訓練設定'
+        for block in result['blocks']:
+            yield f'第 {block["block"]} 區塊結果', f'training_block_{block["block"]}', block['resultText'], '-', block['dateTime']
+
 
 def write_csvs(directory, config, result, when=None):
     when = when or datetime.now()
     prefix = f"{when:%Y%m%d-%H%M%S}-Subtest{config['selectedSubtest']}"
     raw = directory / f'{prefix}-原始分數.csv'
     stats = directory / f'{prefix}-統計成績.csv'
-    eccentricity = rendered_eccentricity(result['geometry'], config['targetVisualAngleDeg'], config['viewingDistanceCm'])
+    eccentricity = result_eccentricity(config, result['geometry'])
     actual_angle = fixed(eccentricity.actual_deg, 2) + '°'
     write_file(raw, csv_bytes(RAW_HEADERS, raw_rows(config, result, when, actual_angle)), replace=False)
     rows = (tuple(map(escape, row)) for row in stat_rows(config, result, when, eccentricity))
@@ -149,7 +157,7 @@ def write_csvs(directory, config, result, when=None):
 def json_data(config, result, when):
     subject = config['subjectId']
     threshold = result['thresholdMs']
-    eccentricity = rendered_eccentricity(result['geometry'], config['targetVisualAngleDeg'], config['viewingDistanceCm'])
+    eccentricity = result_eccentricity(config, result['geometry'])
     actual_angle = fixed(eccentricity.actual_deg, 2) + '°'
     trials = [
         dict(
@@ -164,7 +172,8 @@ def json_data(config, result, when):
             peripheral_vehicle_click=direction_name(t.get('peripheralResponse'), None),
             peripheral_is_correct=t['peripheralCorrect'], final_rt=threshold,
             user_reaction_time_ms=js_round(t['responseTimeMs']), mouse_trajectory=t['mouseTrajectory'],
-            actual_target_visual_angle=actual_angle,
+            actual_target_visual_angle=actual_angle, block=t.get('block'),
+            centerMode=CENTER_MODES[t.get('centerMode', 'identify')], practice=t['practice'],
         )
         for t in result['trials']
     ]
@@ -176,7 +185,7 @@ def json_data(config, result, when):
         vehicleVisualAngle=fixed(config['vehicleVisualAngleDeg'], 1) + '°',
         final_rt=threshold, refreshHz=result['refreshHz'], refreshMs=result['refreshMs'],
         timing_invalid_repeats=result['timingInvalidRepeats'], timing_stopped=result['timingStopped'], trials=trials,
-        actualTargetVisualAngle=actual_angle, eccentricityClamped=eccentricity.clamped,
+        blocks=result.get('blocks', []), actualTargetVisualAngle=actual_angle, eccentricityClamped=eccentricity.clamped,
     )
 
 

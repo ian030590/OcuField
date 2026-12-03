@@ -8,15 +8,15 @@ from .experiment import Aborted, run_experiment
 from .timing import TIMING_ERROR
 from .export import DATE_TIME, json_data, number_text, write_csvs, write_json
 from .logic import (
-    ARROWS, AXES, COMPASS, DIRECTIONS, INSTRUCTIONS, SUBTEST_TITLES, VEHICLES, background_value,
-    calculate_screen_geometry, direction_stats, fixed, js_round, percent, rendered_eccentricity,
+    ARROWS, AXES, COMPASS, DIRECTIONS, INSTRUCTIONS, SUBTEST_TITLES, ANSWERS, TRAINING_FIELDS, training_defaults, background_value,
+    calculate_screen_geometry, direction_stats, fixed, js_round, percent, rendered_eccentricity, result_eccentricity,
 )
 from .storage import DEFAULTS, RANGES, downloads_path, load_config, monitor_rect, new_subject_id, save_config, validate_config
 
 FONT = 'Microsoft JhengHei'
 BG, PANEL, CARD, LINE, TEXT, MUTED = '#09090b', '#141417', '#1c1d22', '#454856', '#f4f4f5', '#a1a1aa'
 GREEN, AMBER, RED = '#4ade80', '#fbbf24', '#f87171'
-TABLE_HEADERS = ('題次', '刺激呈現時間', '更新率 (FPS)', '中央車型', '周邊方位', '中央回答', '周邊回答', '作答反應', '判定')
+TABLE_HEADERS = ('題次', '刺激呈現時間', '更新率 (FPS)', '中央目標', '周邊方位', '中央回答', '周邊回答', '作答反應', '判定')
 
 
 class App:
@@ -180,7 +180,7 @@ class App:
         adjust = self.section('3. 周邊偏心視角與車子大小')
         self.slider(adjust, 'targetVisualAngleDeg', '周邊偏心視角 (Eccentricity)', 0.5, '°')
         self.slider(adjust, 'vehicleVisualAngleDeg', '車子大小視角 (Vehicle Size)', 0.1, '°')
-        contrast = self.section('4. 對比度控制 (Contrast)', '調整底色控制對比，目標物始終為白色')
+        contrast = self.section('4. 對比度控制 (Contrast)', '調整底色以控制對比')
         self.swatch = tk.Frame(contrast, width=30, height=18, highlightthickness=1, highlightbackground=MUTED)
         self.swatch.pack(side='right', padx=(14, 4))
         self.slider(contrast, 'contrastPercent', '對比度強度', 1, '%')
@@ -202,7 +202,8 @@ class App:
         self.sync_axes()
         protocol = self.section('6. 測驗流程與停止條件')
         self.label(protocol, '測驗流程', 10, color=MUTED)
-        self.choices(protocol, 'selectedMode', (('formal', '正式紀錄'), ('practice', '練習模式'), ('instruction', '說明')), tk.StringVar)
+        self.choices(protocol, 'selectedMode', (('instruction', '說明 (Review)'), ('practice', '練習 (Practice)'),
+                                                ('formal', '正式測驗 (Test)'), ('training', '訓練 (Training)')), tk.StringVar)
         self.label(protocol, '終止條件', 10, color=MUTED)
         count_label = number_text(self.config['selectedTrialCount'])
         self.choices(protocol, 'stopConditionType', (
@@ -210,9 +211,46 @@ class App:
         ), tk.StringVar)
         for var in self.vars.values():
             var.trace_add('write', self.setting_changed)
+        self.training_settings = {key: value.copy() for key, value in self.config['trainingSettings'].items()}
+        self.training_section = self.section('7. 訓練設定')
+        self.training_separator = self.body.winfo_children()[-1]
+        for key in ('selectedMode', 'selectedSubtest'):
+            self.vars[key].trace_add('write', self.show_training)
+        self.show_training()
         self.buttons(('進入規則說明與開始', self.rules))
         self.update_geometry()
         field.focus_set()
+
+    def show_training(self, *_):
+        parent = self.training_section
+        for child in parent.winfo_children():
+            child.destroy()
+        if self.vars['selectedMode'].get() != 'training':
+            parent.master.pack_forget()
+            self.training_separator.pack_forget()
+            return
+        parent.master.pack(fill='x')
+        self.training_separator.pack(fill='x', pady=2)
+        subtest = self.vars['selectedSubtest'].get()
+        settings = self.training_settings[str(subtest)]
+
+        def reset():
+            settings.update(training_defaults(subtest))
+            self.show_training()
+            self.setting_changed()
+
+        for row, (key, (label, minimum, options)) in enumerate(TRAINING_FIELDS.items()):
+            ttk.Label(parent, text=label).grid(row=row, column=0, sticky='w', padx=4, pady=2)
+            field = ttk.Combobox(parent, values=list(options.values()), state='readonly' if subtest >= minimum else 'disabled')
+            field.current(list(options).index(settings[key]))
+            field.grid(row=row, column=1, sticky='w', padx=4, pady=2)
+
+            def changed(_, key=key, field=field, options=options):
+                settings[key] = list(options)[field.current()]
+                self.setting_changed()
+
+            field.bind('<<ComboboxSelected>>', changed)
+        ttk.Button(parent, text='預設值', command=reset, cursor='hand2').grid(column=1, sticky='w', pady=4)
 
     def choices(self, parent, key, choices, vartype):
         var = self.vars[key] = vartype(value=self.config[key])
@@ -260,7 +298,7 @@ class App:
         self.axis_total.configure(text=f'{len(self.axes)}/8 方向啟用')
 
     def read_settings(self):
-        data = dict(self.config, selectedAxes=list(self.axes))
+        data = dict(self.config, selectedAxes=list(self.axes), trainingSettings=self.training_settings)
         for key, var in self.vars.items():
             value = var.get()
             if key in RANGES:
@@ -348,23 +386,24 @@ class App:
                   f"設定偏心視角: {angle}  |  "
                   f"車輛大小: {fixed(config['vehicleVisualAngleDeg'], 1)}°")
         self.page('rules', SUBTEST_TITLES[subtest], detail)
-        section = self.section('任務目標與操作說明', INSTRUCTIONS[subtest])
-        for rule in (
-            '中央刺激辨識：每題刺激閃爍呈現後，點擊回答中央車輛是「汽車」或「卡車」。',
-            '周邊方位回報：' + ('中央選擇完成後，指出周邊目標車輛所在的方向方位。'
-                                if subtest else '此 Subtest 僅需辨識中央目標。'),
-            '手眼協調與猶豫度：測驗全程記錄反應時間與滑鼠移動軌跡，作為臨床復能評估指標。',
-            '自適應速度測試：正式模式會根據作答即時調節呈現時間，測量信度達 80% 之極限處理速度。',
-        ):
-            self.label(section, rule, wraplength=615).pack_configure(pady=8)
-        self.buttons(('開始測驗訓練', self.start), ('返回修改設定', self.settings))
+        mode = config['selectedMode']
+        settings = config['trainingSettings'][str(subtest + 1)]
+        explanation = {
+            'instruction': '觀看車輛範例與作答畫面。說明結束後會返回設定。',
+            'practice': '每組四題。完成後可選擇是否重複練習。',
+            'formal': '刺激呈現時間會依作答結果調整，直到達到所選停止條件。',
+            'training': f'共 {settings["blocks"]} 個區塊。' + ('各區塊依作答結果調整速度。' if not subtest
+                       else f'各區塊以 {settings["speed"]} 毫秒呈現，每區塊十六題。'),
+        }
+        section = self.section('任務目標與操作說明', explanation[mode])
+        center_mode = settings['centerMode'] if mode == 'training' else 'identify'
+        self.label(section, {'identify': '辨識中央方框內的汽車或卡車。', 'present_absent': '回答中央方框內是否有物體。',
+                             'same_different': '回答中央方框內的兩個物體是否相同。'}[center_mode])
+        if subtest:
+            self.label(section, '接著選擇周邊車輛所在的輻射線。')
+        self.buttons(('開始', self.start), ('返回修改設定', self.settings))
 
     def start(self):
-        if self.config['selectedMode'] == 'instruction':
-            subtest = self.config['selectedSubtest'] - 1
-            self.page('instruction', SUBTEST_TITLES[subtest], INSTRUCTIONS[subtest])
-            self.buttons(('返回設定', self.settings))
-            return
         monitor = monitor_rect(self.root.winfo_id())
         self.run_config = dict(self.config, subjectId=self.subject)
         self.result = None
@@ -414,7 +453,7 @@ class App:
             self.label(card, title, 9, color=MUTED, bg=color, wraplength=110)
             self.label(card, value, 11, bold=True, bg=color, wraplength=110)
         set_angle = config['targetVisualAngleDeg']
-        eccentricity = rendered_eccentricity(result['geometry'], set_angle, config['viewingDistanceCm'])
+        eccentricity = result_eccentricity(config, result['geometry'])
         angle_note = f'設定偏心視角 {fixed(set_angle, 1)}°　實際偏心視角 {fixed(eccentricity.actual_deg, 2)}°'
         if eccentricity.clamped:
             angle_note += '（受畫面呈現範圍限制）'
@@ -425,6 +464,12 @@ class App:
         elif result['aborted']:
             self.label(self.body, '已中止', 11, bold=True, color=AMBER)
         self.label(self.body, f"因時序異常作廢的呈現次數：{result['timingInvalidRepeats']}", 10, color=MUTED)
+        if config['selectedMode'] == 'training':
+            group = self.section('訓練區塊結果')
+            if not result['blocks']:
+                self.label(group, '沒有完成的區塊。')
+            for block in result['blocks']:
+                self.label(group, f'第 {block["block"]} 區塊　{block["dateTime"]}　{block["resultText"]}')
         directions = self.section('8 方向空間搜尋表現分析 (Spatial Search Dashboard)')
         for axis, name, count, _, accuracy, rt, duration in direction_stats(formal):
             card = tk.Frame(directions, bg=CARD, padx=8, pady=7)
@@ -457,8 +502,8 @@ class App:
             axis, response = trial.get('peripheralAxis'), trial.get('peripheralResponse')
             table.insert('', 'end', values=(
                 trial['trialNumber'], f"{number_text(trial['actualDurationMs'])} ms", f"{trial['refreshHz']} Hz",
-                VEHICLES[trial['centralTarget']], '無' if axis is None else f'{ARROWS[axis]} {DIRECTIONS[axis]}',
-                VEHICLES[trial['centralResponse']], '無' if response is None else f'{ARROWS[response]} {DIRECTIONS[response]}',
+                ANSWERS[trial['centralTarget']], '無' if axis is None else f'{ARROWS[axis]} {DIRECTIONS[axis]}',
+                ANSWERS[trial['centralResponse']], '無' if response is None else f'{ARROWS[response]} {DIRECTIONS[response]}',
                 f"{js_round(trial['responseTimeMs'])} ms", '✓ 成功' if trial['correct'] else '✗ 失敗',
             ), tags=('correct' if trial['correct'] else 'incorrect',))
         self.buttons(('重新開始', self.restart), ('下載 JSON (含軌跡)', self.save_json),

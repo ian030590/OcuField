@@ -51,3 +51,12 @@ def test_hidden_selftest_flips_render_with_simulated_timestamps(monkeypatch):
     assert [display.flip() for _ in range(3)] == [1 / 60, 2 / 60, 3 / 60]
     assert display.clock() == 3 / 60 and len(native_flips) == 3
     assert vsync == [False]
+
+
+def test_scripted_messages_choose_continue_or_no():
+    display = HiddenSelfTestDisplay.__new__(HiddenSelfTestDisplay)
+    display.track_origin = lambda: SimpleNamespace(x=0, y=0)
+    display.clock = lambda: 0
+    screen = (lambda: None, [(0, 0, 10, 10), (20, 0, 30, 10)])
+    display.response = lambda asked, choice, *_: (choice, 0, 1) if asked is screen else ()
+    assert display.ask(screen, scripted=True) == 0
