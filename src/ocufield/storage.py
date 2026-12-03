@@ -15,7 +15,7 @@ from .logic import AXES, TRAINING_FIELDS, training_defaults
 
 DEFAULTS = dict(
     trainingSettings={str(n): training_defaults(n) for n in (1, 2, 3)},
-    selectedSubtest=1, selectedMode='formal', stopConditionType='adaptive_80',
+    selectedSubtest=1, trainingSubtest=1, selectedMode='formal', stopConditionType='adaptive_80',
     selectedTrialCount=48, selectedAxes=list(AXES), screenWidthCm=53.1,
     screenHeightCm=29.9, viewingDistanceCm=50, targetVisualAngleDeg=15.0,
     vehicleVisualAngleDeg=2.5, contrastPercent=100,
@@ -52,6 +52,9 @@ def validate_config(data):
         if type(data.get(key)) is not bool and data.get(key) in options:
             config[key] = data[key]
     config['selectedSubtest'] = int(config['selectedSubtest'])
+    training = data.get('trainingSubtest', config['selectedSubtest'] if config['selectedMode'] == 'training' else 1)
+    if type(training) is int and training in (1, 2, 3):
+        config['trainingSubtest'] = training
     count = data.get('selectedTrialCount')
     if type(count) in (float, int) and isfinite(count) and count > 0:
         config['selectedTrialCount'] = count

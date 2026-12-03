@@ -9,7 +9,7 @@ from .experiment import Aborted, run_experiment
 from .timing import TIMING_ERROR
 from .export import DATE_TIME, json_data, number_text, write_csvs, write_json
 from .logic import (
-    ARROWS, AXES, COMPASS, DIRECTIONS, INSTRUCTIONS, SUBTEST_TITLES, ANSWERS, TRAINING_FIELDS, training_defaults, background_value,
+    ARROWS, AXES, COMPASS, DIRECTIONS, SUBTEST_TITLES, ANSWERS, TRAINING_FIELDS, training_defaults, background_value,
     calculate_screen_geometry, direction_stats, fixed, js_round, percent, rendered_eccentricity, result_eccentricity,
 )
 from .storage import DEFAULTS, RANGES, downloads_path, load_config, monitor_rect, new_subject_id, save_config, validate_config
@@ -18,6 +18,38 @@ FONT = {'win32': 'Microsoft JhengHei', 'darwin': 'PingFang TC'}.get(sys.platform
 BG, PANEL, CARD, LINE, TEXT, MUTED = '#09090b', '#141417', '#1c1d22', '#454856', '#f4f4f5', '#a1a1aa'
 GREEN, AMBER, RED = '#4ade80', '#fbbf24', '#f87171'
 TABLE_HEADERS = ('題次', '刺激呈現時間', '更新率 (FPS)', '中央目標', '周邊方位', '中央回答', '周邊回答', '作答反應', '判定')
+
+
+class Dropdown(tk.Frame):
+    def __init__(self, parent, caption, enabled=True):
+        super().__init__(parent, bg=CARD, highlightthickness=1, highlightbackground=LINE,
+                         highlightcolor=TEXT, takefocus=enabled, cursor='hand2' if enabled else '')
+        color = TEXT if enabled else MUTED
+        self.label = tk.Label(self, text=caption, anchor='w', bg=CARD, fg=color, padx=9, pady=5)
+        self.label.pack(side='left', fill='x', expand=True)
+        arrow = tk.Label(self, text='▾', bg=CARD, fg=color, padx=7)
+        arrow.pack(side='right')
+        self.menu = self.make_menu(self)
+        if enabled:
+            for widget in (self, self.label, arrow):
+                widget.bind('<Button-1>', self.open)
+            self.bind('<Enter>', lambda _: self.configure(highlightbackground=MUTED))
+            self.bind('<Leave>', lambda _: self.configure(highlightbackground=LINE))
+            self.bind('<Return>', self.open)
+            self.bind('<space>', self.open)
+
+    @staticmethod
+    def make_menu(parent):
+        return tk.Menu(parent, tearoff=0, bg=CARD, fg=TEXT, activebackground='#35363f', activeforeground=TEXT)
+
+    def open(self, event):
+        self.focus_set()
+        try:
+            self.menu.tk_popup(self.winfo_rootx(), self.winfo_rooty() + self.winfo_height(),
+                               0 if event.keysym in ('Return', 'space') else None)
+        finally:
+            self.menu.grab_release()
+        return 'break'
 
 
 class App:
@@ -168,9 +200,48 @@ class App:
         ttk.Button(subject, text='隨機產生', cursor='hand2',
                    command=lambda: self.subject_var.set(new_subject_id())).pack(side='right', padx=(8, 0))
         self.vars = {}
-        subtest = self.section('1. 選擇 Subtest 核心訓練項目', '支援處理速度、分散注意力與選擇性注意力評估')
-        self.choices(subtest, 'selectedSubtest', tuple(enumerate(SUBTEST_TITLES, 1)), tk.IntVar)
-        calibration = self.section('2. 螢幕尺寸與觀看距離校準', '輸入螢幕實際尺寸與距離，系統自動計算最大可測視角與像素比例')
+        assessment = self.section('1. 評估 (Assessment)')
+        modes = dict(instruction='說明 (Review)', practice='練習 (Practice)', formal='正式測驗 (Test)')
+        mode = self.config['selectedMode']
+        mode = mode if mode in modes else 'formal'
+        subtest = self.config['selectedSubtest']
+        self.vars['selectedMode'] = tk.StringVar(value=mode)
+        self.vars['selectedSubtest'] = tk.IntVar(value=subtest)
+        assessment_menu = Dropdown(assessment, f'{SUBTEST_TITLES[subtest - 1]} · {modes[mode]}')
+        assessment_menu.pack(fill='x', pady=(0, 6))
+
+        def select_assessment(n, mode):
+            self.vars['selectedSubtest'].set(n)
+            self.vars['selectedMode'].set(mode)
+            assessment_menu.label.configure(text=f'{SUBTEST_TITLES[n - 1]} · {modes[mode]}')
+
+        for n, title in enumerate(SUBTEST_TITLES, 1):
+            submenu = Dropdown.make_menu(assessment_menu.menu)
+            assessment_menu.menu.add_cascade(label=title, menu=submenu)
+            for mode, caption in modes.items():
+                submenu.add_command(label=caption, command=lambda n=n, mode=mode: select_assessment(n, mode))
+        self.label(assessment, '終止條件', 10, color=MUTED)
+        count_label = number_text(self.config['selectedTrialCount'])
+        self.choices(assessment, 'stopConditionType', (
+            ('adaptive_80', '信度 80% 門檻 (推薦)'), ('fixed_trials', f'固定題數 ({count_label}題)'),
+        ), tk.StringVar)
+        training = self.section('2. 訓練 (Training)')
+        self.training_settings = {key: value.copy() for key, value in self.config['trainingSettings'].items()}
+        training_subtest = self.vars['trainingSubtest'] = tk.IntVar(value=self.config['trainingSubtest'])
+        training_menu = Dropdown(training, SUBTEST_TITLES[training_subtest.get() - 1])
+        training_menu.pack(fill='x')
+        self.training_section = tk.Frame(training, bg=PANEL)
+        self.training_section.pack(fill='x')
+
+        def select_training(n):
+            training_subtest.set(n)
+            training_menu.label.configure(text=SUBTEST_TITLES[n - 1])
+            self.show_training()
+
+        for n, title in enumerate(SUBTEST_TITLES, 1):
+            training_menu.menu.add_command(label=title, command=lambda n=n: select_training(n))
+        self.show_training()
+        calibration = self.section('3. 螢幕尺寸與觀看距離校準', '輸入螢幕實際尺寸與距離，系統自動計算最大可測視角與像素比例')
         fields = tk.Frame(calibration, bg=PANEL)
         fields.pack(fill='x')
         for index, (key, caption) in enumerate(zip(
@@ -185,14 +256,14 @@ class App:
             ttk.Entry(cell, textvariable=var, width=12).pack(fill='x', ipady=4)
         self.geo = self.label(calibration, '', 10, color=MUTED)
         self.warning = self.label(calibration, '', 10, color=AMBER, wraplength=620)
-        adjust = self.section('3. 周邊偏心視角與車子大小')
+        adjust = self.section('4. 周邊偏心視角與車子大小')
         self.slider(adjust, 'targetVisualAngleDeg', '周邊偏心視角 (Eccentricity)', 0.5, '°')
         self.slider(adjust, 'vehicleVisualAngleDeg', '車子大小視角 (Vehicle Size)', 0.1, '°')
-        contrast = self.section('4. 對比度控制 (Contrast)', '調整底色以控制對比')
+        contrast = self.section('5. 對比度控制 (Contrast)', '調整底色以控制對比')
         self.swatch = tk.Frame(contrast, width=30, height=18, highlightthickness=1, highlightbackground=MUTED)
         self.swatch.pack(side='right', padx=(14, 4))
         self.slider(contrast, 'contrastPercent', '對比度強度', 1, '%')
-        directions = self.section('5. 刺激呈現方向 (九宮格方位選擇)',
+        directions = self.section('6. 刺激呈現方向 (九宮格方位選擇)',
                                   '按照空間九宮格方位排列，點擊各方位開關或點擊中央快速全選')
         self.axes = list(self.config['selectedAxes'])
         self.axis_vars = {axis: tk.BooleanVar() for axis in COMPASS}
@@ -208,24 +279,9 @@ class App:
             if axis is None:
                 self.all_button = button
         self.sync_axes()
-        protocol = self.section('6. 測驗流程與停止條件')
-        self.label(protocol, '測驗流程', 10, color=MUTED)
-        self.choices(protocol, 'selectedMode', (('instruction', '說明 (Review)'), ('practice', '練習 (Practice)'),
-                                                ('formal', '正式測驗 (Test)'), ('training', '訓練 (Training)')), tk.StringVar)
-        self.label(protocol, '終止條件', 10, color=MUTED)
-        count_label = number_text(self.config['selectedTrialCount'])
-        self.choices(protocol, 'stopConditionType', (
-            ('adaptive_80', '信度 80% 門檻 (推薦)'), ('fixed_trials', f'固定題數 ({count_label}題)'),
-        ), tk.StringVar)
         for var in self.vars.values():
             var.trace_add('write', self.setting_changed)
-        self.training_settings = {key: value.copy() for key, value in self.config['trainingSettings'].items()}
-        self.training_section = self.section('7. 訓練設定')
-        self.training_separator = self.body.winfo_children()[-1]
-        for key in ('selectedMode', 'selectedSubtest'):
-            self.vars[key].trace_add('write', self.show_training)
-        self.show_training()
-        self.buttons(('進入規則說明與開始', self.rules))
+        self.buttons(('開始評估', self.rules), ('開始訓練', lambda: self.rules(training=True)))
         self.update_geometry()
         field.focus_set()
 
@@ -233,13 +289,7 @@ class App:
         parent = self.training_section
         for child in parent.winfo_children():
             child.destroy()
-        if self.vars['selectedMode'].get() != 'training':
-            parent.master.pack_forget()
-            self.training_separator.pack_forget()
-            return
-        parent.master.pack(fill='x')
-        self.training_separator.pack(fill='x', pady=2)
-        subtest = self.vars['selectedSubtest'].get()
+        subtest = self.vars['trainingSubtest'].get()
         settings = self.training_settings[str(subtest)]
 
         def reset():
@@ -247,18 +297,24 @@ class App:
             self.show_training()
             self.setting_changed()
 
-        for row, (key, (label, minimum, options)) in enumerate(TRAINING_FIELDS.items()):
-            ttk.Label(parent, text=label).grid(row=row, column=0, sticky='w', padx=4, pady=2)
-            field = ttk.Combobox(parent, values=list(options.values()), state='readonly' if subtest >= minimum else 'disabled')
-            field.current(list(options).index(settings[key]))
-            field.grid(row=row, column=1, sticky='w', padx=4, pady=2)
+        for index, (key, (label, minimum, options)) in enumerate(TRAINING_FIELDS.items()):
+            cell = tk.Frame(parent, bg=PANEL)
+            cell.grid(row=index // 2, column=index % 2, sticky='ew', padx=3, pady=3)
+            parent.columnconfigure(index % 2, weight=1, uniform='training')
+            enabled = subtest >= minimum
+            self.label(cell, label, 10, color=TEXT if enabled else MUTED)
+            field = Dropdown(cell, options[settings[key]], enabled)
+            field.pack(fill='x')
 
-            def changed(_, key=key, field=field, options=options):
-                settings[key] = list(options)[field.current()]
+            def changed(value, caption, key=key, field=field):
+                settings[key] = value
+                field.label.configure(text=caption)
                 self.setting_changed()
 
-            field.bind('<<ComboboxSelected>>', changed)
-        ttk.Button(parent, text='預設值', command=reset, cursor='hand2').grid(column=1, sticky='w', pady=4)
+            if enabled:
+                for value, caption in options.items():
+                    field.menu.add_command(label=caption, command=lambda v=value, c=caption, fn=changed: fn(v, c))
+        ttk.Button(parent, text='預設值', command=reset, cursor='hand2').grid(column=0, sticky='w', pady=4)
 
     def choices(self, parent, key, choices, vartype):
         var = self.vars[key] = vartype(value=self.config[key])
@@ -379,12 +435,14 @@ class App:
         self.status.configure(text=self.load_error)
         return True
 
-    def rules(self):
+    def rules(self, *, training=False):
         if not self.persist(notify=True):
             return
-        config = self.config
-        subtest = config['selectedSubtest'] - 1
         self.subject = self.subject_var.get().strip() or new_subject_id()
+        config = self.run_config = dict(self.config, subjectId=self.subject)
+        if training:
+            config.update(selectedSubtest=config['trainingSubtest'], selectedMode='training')
+        subtest = config['selectedSubtest'] - 1
         set_angle = config['targetVisualAngleDeg']
         eccentricity = rendered_eccentricity(self.preview_geometry(config), set_angle, config['viewingDistanceCm'])
         angle = f'{fixed(set_angle, 1)}°'
@@ -413,7 +471,6 @@ class App:
 
     def start(self):
         monitor = monitor_rect(self.root)
-        self.run_config = dict(self.config, subjectId=self.subject)
         self.result = None
         self.root.withdraw()
         self.root.update_idletasks()
@@ -477,7 +534,10 @@ class App:
             if not result['blocks']:
                 self.label(group, '沒有完成的區塊。')
             for block in result['blocks']:
-                self.label(group, f'第 {block["block"]} 區塊　{block["dateTime"]}　{block["resultText"]}')
+                card = tk.Frame(group, bg=CARD, padx=8, pady=7)
+                card.pack(fill='x', pady=3)
+                self.label(card, f'第 {block["block"]} 區塊　{block["dateTime"]}', 10, color=MUTED, bg=CARD)
+                self.label(card, block['resultText'], bold=True, bg=CARD)
         directions = self.section('8 方向空間搜尋表現分析 (Spatial Search Dashboard)')
         for axis, name, count, _, accuracy, rt, duration in direction_stats(formal):
             card = tk.Frame(directions, bg=CARD, padx=8, pady=7)

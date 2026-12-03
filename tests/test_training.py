@@ -73,3 +73,61 @@ def test_escape_discards_only_incomplete_training_block(monkeypatch):
     assert result['aborted'] and not result['timingStopped']
     assert [(b['block'], b['correct'], b['total'], b['thresholdMs']) for b in result['blocks']] == [(1, 16, 16, None)]
     assert [t['block'] for t in result['trials']] == [None]*4 + [1]*16
+
+
+def test_training_subtest_validation_and_migration():
+    assert validate_config({'selectedSubtest': 3})['trainingSubtest'] == 1
+    legacy = dict(selectedMode='training', selectedSubtest=3)
+    assert validate_config(legacy)['trainingSubtest'] == 3
+    for value in (1, 2, 3):
+        assert validate_config(dict(legacy, trainingSubtest=value))['trainingSubtest'] == value
+    for value in (True, False, 2.0, '2', 0, 4, None):
+        assert validate_config(dict(legacy, trainingSubtest=value))['trainingSubtest'] == 1
+
+
+def test_rules_select_independent_run_config():
+    from unittest.mock import Mock
+    from ocufield.ui import App, calculate_screen_geometry
+
+    app = Mock()
+    app.config = validate_config(dict(selectedMode='practice', selectedSubtest=2, trainingSubtest=3))
+    app.subject_var.get.return_value = ' P01 '
+    app.preview_geometry.return_value = calculate_screen_geometry(53, 30, 50, 15, 2.5, (1280, 800))
+    for training, mode, subtest in [(True, 'training', 3), (False, 'practice', 2)]:
+        App.rules(app, training=training)
+        assert app.run_config == dict(app.config, subjectId='P01', selectedMode=mode, selectedSubtest=subtest)
+        assert app.config['selectedMode'] == 'practice' and app.config['selectedSubtest'] == 2
+
+
+def test_settings_dropdowns(monkeypatch):
+    import tkinter as tk
+    from tkinter import ttk
+    import pytest
+    from ocufield import ui
+
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        pytest.skip(f'Tk display unavailable: {error}')
+    try:
+        root.withdraw()
+        monkeypatch.setattr(ui, 'load_config', lambda: validate_config(dict(selectedMode='training', selectedSubtest=2)))
+        monkeypatch.setattr(ui, 'monitor_rect', lambda _: (0, 0, 1280, 800))
+        app = ui.App(root, None)
+
+        def descendants(parent):
+            for child in parent.winfo_children():
+                yield child
+                yield from descendants(child)
+
+        widgets = list(descendants(app.body))
+        assert not any(isinstance(w, ttk.Combobox) for w in widgets)
+        assessment, training, *_ = [w for w in widgets if isinstance(w, ui.Dropdown)]
+        assert assessment.label['text'] == ui.SUBTEST_TITLES[1] + ' · 正式測驗 (Test)'
+        assert training.label['text'] == ui.SUBTEST_TITLES[1]
+        training.menu.invoke(2)
+        settings = app.read_settings()
+        assert (settings['selectedMode'], settings['selectedSubtest'], settings['trainingSubtest']) == ('formal', 2, 3)
+        root.after_cancel(app.pending_save)
+    finally:
+        root.destroy()

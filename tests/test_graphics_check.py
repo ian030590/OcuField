@@ -132,8 +132,7 @@ def test_graphics_failure_restores_settings_without_result_or_export(graphics, m
     graphics.gl.glReadPixels = bad_readback
     app = ui.App.__new__(ui.App)
     app.visual = graphics.visual
-    app.config = validate_config({})
-    app.subject = 'SUBJ_TEST01'
+    app.run_config = dict(validate_config({}), subjectId='SUBJ_TEST01')
     app.result = object()
     seen = []
     messages = []
