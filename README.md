@@ -1,6 +1,6 @@
 # OcuField
 
-OcuField 是以 Python、Tkinter 與 PsychoPy 開發的周邊視野訓練桌面程式。使用者可選擇處理速度、分散注意力或選擇性注意力項目，再進入說明、練習、正式測驗或訓練模式。程式完全離線執行，啟動時由 `run_ocufield.py` 封鎖對外網路連線、封包傳送與名稱查詢。
+OcuField 是以 Tauri 2 開發的離線周邊視野訓練桌面程式。設定頁可獨立選擇評估與訓練項目。開始前請先輸入螢幕的實際尺寸及觀看距離。
 
 ## 下載與安裝
 
@@ -8,10 +8,10 @@ OcuField 是以 Python、Tkinter 與 PsychoPy 開發的周邊視野訓練桌面�
 
 | 平台 | 發佈檔案 | 使用方式 |
 | --- | --- | --- |
-| Windows x64 安裝版 | `OcuField-Setup-<version>-windows-x64.exe` | 執行 Inno Setup 安裝程式，依畫面閱讀授權條款。預設安裝在目前使用者的 `%LOCALAPPDATA%\Programs\OcuField`，無須系統管理員權限。安裝後可從「開始」功能表啟動，或從 Windows「設定」解除安裝。 |
-| Windows x64 免安裝版 | `OcuField.exe` | 直接執行這個單一檔案即可。 |
+| Windows x64 安裝版 | `OcuField-Setup-<version>-windows-x64.exe` | 執行 NSIS 安裝程式，依畫面閱讀授權條款。安裝至目前使用者帳戶，無須系統管理員權限。安裝後可從「開始」功能表啟動，或從 Windows「設定」解除安裝。 |
+| Windows x64 免安裝版 | `OcuField.exe` | 備妥 WebView2 Runtime 後直接執行。 |
 | macOS arm64 | `OcuField-<version>-macos-arm64.dmg` | 開啟磁碟映像檔，將 `OcuField.app` 拖到 `Applications`。建置時僅對應用程式進行 ad-hoc 簽章。 |
-| Linux amd64 | `ocufield_<version>_amd64.deb` | 安裝此 Debian 套件後，程式位於 `/opt/ocufield`，可用 `ocufield` 指令啟動。 |
+| Linux amd64 | `ocufield_<version>_amd64.deb` | 安裝此 Debian 套件後，可用 `ocufield` 指令啟動。 |
 | 所有平台 | `SHA256SUMS`、`LICENSE` | 前者列出各發佈檔案的 SHA-256 校驗值，後者是授權全文。 |
 
 ## 資料存放位置
@@ -26,47 +26,23 @@ CSV 預設匯出至使用者的下載資料夾。Windows 使用系統指定的�
 
 ## 從原始碼執行與建置
 
-在專案根目錄使用 Python 3.10 執行 `python -m venv .venv`。Windows PowerShell 使用 `.\.venv\Scripts\Activate.ps1` 啟用虛擬環境，macOS 與 Linux 使用 `source .venv/bin/activate`。接著安裝鎖定版本的套件：
+請準備 Node.js、npm、穩定版 Rust 及平台建置工具。Windows 需要 Microsoft C++ Build Tools 與 WebView2 Runtime，macOS 需要 Xcode Command Line Tools，Linux 需要 WebKitGTK 4.1 與 GTK 3 開發套件。Ubuntu 套件清單見發佈工作流程。
 
 ```sh
-python -m pip install --no-deps -r requirements.lock
+npm ci
+npm run dev
+npm run test:ci
+npm run build
 ```
 
-macOS arm64 另執行 `python -m pip install --no-deps macholib==1.16.3`。Linux CI 在 Ubuntu 22.04 安裝顯示與 wx 系統函式庫，並使用下列 wxPython 套件。系統套件清單見[發佈工作流程](.github/workflows/release.yml)。
+安裝檔位於 `src-tauri/target/release/bundle/`。Windows 免安裝執行檔位於 `src-tauri/target/release/ocufield.exe`。
 
-```sh
-wheel=wxpython-4.3.2+ubuntu2204-cp310-cp310-linux_x86_64.whl
-hash=e53f28e2b96d000bcf7486be910668630bb8903715db270fd2b88d45a632bd66
-extras=https://extras.wxpython.org/wxPython4/extras/linux/gtk3/ubuntu-22.04
-release=https://github.com/wxWidgets/Phoenix/releases/download/wxPython-4.3.2
-python -m pip install --no-deps "$extras/$wheel#sha256=$hash" ||
-  python -m pip install --no-deps "$release/$wheel#sha256=$hash"
-```
+## 離線執行與顯示檢查
 
-使用 `python run_ocufield.py` 啟動程式。執行測試請用 `python -m pytest tests`，Linux CI 使用 `xvfb-run -a python -m pytest tests`。
+設定、音效、圖形及報表均於本機處理。介面使用系統字型及隨程式封裝的檔案，透過 Tauri IPC 存取設定與匯出檔案。受試者代號僅用於該次工作階段與報表。
 
-以下指令依序以 PyInstaller 建置程式，再製作安裝檔。請將 `<version>` 換成版本號碼。產物位於 `dist`。
-
-| 平台 | 建置程式 | 製作安裝檔 |
-| --- | --- | --- |
-| Windows PowerShell | `.\build.ps1` | `ISCC "-DVersion=<version>" packaging/OcuField.iss` |
-| macOS、Linux | `bash build.sh` | `bash packaging/installer.sh "<version>"` |
-
-## 自我檢測
-
-將 `OUTPUT_DIR` 換成檢測報告的輸出資料夾，依需要選擇一種方式：
-
-```sh
-python run_ocufield.py --self-test OUTPUT_DIR
-python run_ocufield.py --self-test-visible OUTPUT_DIR
-```
-
-`--self-test` 使用模擬計時，`--self-test-visible` 在螢幕上檢查實際顯示時序。成功時會在輸出資料夾寫入 `selftest.json`，失敗時可查看 `selftest-error.txt`。
-
-## 發佈
-
-推送符合 `v*` 的 Git 標籤後，GitHub Actions 會建置 Windows、macOS 與 Linux 版本。各平台工作成功後，工作流程會建立或更新該標籤的 GitHub Release，並上傳發佈檔案。
+測驗開始前會檢查全螢幕大小及黑白像素圖樣。檢查失敗時會返回設定。刺激呈現以影格計數，超時的刺激會作廢並重試；持續時序異常時會停止施測。
 
 ## 授權
 
-OcuField 採用 AGPL-3.0 授權，全文見 [LICENSE](LICENSE)。
+OcuField 採用 AGPL-3.0-only，全文見 [LICENSE](LICENSE)。

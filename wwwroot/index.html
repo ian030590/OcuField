@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>周邊視野訓練</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="main.js"></script>
+  </head>
+  <body>
+    <main>
+      <div id="settings" class="config-modal-overlay">
+        <div class="training-config config-modal-panel">
+          <header class="training-config-header">
+            <div class="training-config-title">
+              <span class="eyebrow">Visual Field Training Configuration</span>
+              <h1>周邊視野訓練設定</h1>
+            </div>
+            <div class="training-config-header-side">
+              <div class="config-summary" id="config-summary-tags"></div>
+            </div>
+          </header>
+          <div class="training-config-body">
+            <section class="training-setting training-setting-wide">
+              <div class="training-setting-header">
+                <div>
+                  <h2>受試者 ID / 編號 (Subject ID)</h2>
+                  <p class="training-setting-description">
+                    輸入受試者代號，將自動同步記錄於每次測驗生成的 CSV 報告與統計成績中
+                  </p>
+                </div>
+                <span id="badge-subject-id"></span>
+              </div>
+              <div class="subject-id-bar">
+                <div class="subject-id-label-group">
+                  <label for="subject-id-input" class="subject-id-title">受試者識別代碼</label>
+                  <span class="subject-id-subtitle">支援自訂受試者編號或隨機生成代號</span>
+                </div>
+                <div class="subject-id-input-group">
+                  <input
+                    type="text"
+                    id="subject-id-input"
+                    class="subject-id-input"
+                    value=""
+                    placeholder="請輸入受試者編號 (例如 P001、A01)..."
+                    autocomplete="off"
+                  />
+                  <button
+                    type="button"
+                    id="subject-id-refresh-btn"
+                    class="subject-id-refresh-btn"
+                    title="隨機產生新代號"
+                  >
+                    隨機產生
+                  </button>
+                </div>
+              </div>
+            </section>
+            <section class="training-setting training-setting-wide">
+              <div class="training-setting-header">
+                <div>
+                  <h2>1. 評估 (Assessment)</h2>
+                  <p class="training-setting-description">選擇評估項目、施測模式與終止條件。</p>
+                </div>
+                <span id="assessment-chip"></span>
+              </div>
+              <div id="assessment"></div>
+              <fieldset id="stops"><legend>終止條件</legend></fieldset>
+            </section>
+            <section class="training-setting training-setting-wide">
+              <div class="training-setting-header">
+                <div>
+                  <h2>2. 訓練 (Training)</h2>
+                  <p class="training-setting-description">
+                    選擇訓練項目並調整該項目的區塊與刺激設定。
+                  </p>
+                </div>
+                <span id="training-chip"></span>
+              </div>
+              <div id="training"></div>
+              <div id="fields"></div>
+              <button class="btn btn-secondary" id="reset">預設值</button>
+            </section>
+            <section class="training-setting training-setting-wide">
+              <div class="training-setting-header">
+                <div>
+                  <h2>3. 螢幕尺寸與觀看距離校準</h2>
+                  <p class="training-setting-description">
+                    輸入螢幕實際尺寸與距離，系統自動計算最大可測視角與像素比例
+                  </p>
+                </div>
+                <span id="badge-screen-geo">幾何校準</span>
+              </div>
+              <div class="training-input-row">
+                <div class="training-field">
+                  <label for="input-screen-w">螢幕顯示寬度 (cm)</label>
+                  <input
+                    type="number"
+                    required
+                    step="any"
+                    min="10"
+                    max="300"
+                    class="training-number-input"
+                    id="input-screen-w"
+                    value=""
+                  />
+                </div>
+                <div class="training-field">
+                  <label for="input-screen-h">螢幕顯示高度 (cm)</label>
+                  <input
+                    type="number"
+                    required
+                    step="any"
+                    min="10"
+                    max="300"
+                    class="training-number-input"
+                    id="input-screen-h"
+                    value=""
+                  />
+                </div>
+                <div class="training-field">
+                  <label for="input-distance">觀看距離 (cm)</label>
+                  <input
+                    type="number"
+                    required
+                    step="any"
+                    min="10"
+                    max="300"
+                    class="training-number-input"
+                    id="input-distance"
+                    value=""
+                  />
+                </div>
+              </div>
+              <div class="geometry-info-badge" id="geometry-calc-info">
+                <span>計算像素密度: <strong>-- PPCM</strong></span> |
+                <span>本設定最大極限視角: <strong>--°</strong></span>
+              </div>
+              <div class="geometry-warning-box" id="geometry-warning">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  style="flex-shrink: 0"
+                >
+                  <path
+                    d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"
+                  ></path>
+                  <line x1="12" y1="9" x2="12" y2="13"></line>
+                  <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                </svg>
+                <span id="geometry-warning-text"></span>
+              </div>
+            </section>
+            <section class="training-setting">
+              <div class="training-setting-header">
+                <div>
+                  <h2>4. 周邊偏心視角與車子大小</h2>
+                  <p class="training-setting-description">使用橫向拖動桿進行連續細膩調整</p>
+                </div>
+                <span id="badge-angles">視角調節</span>
+              </div>
+              <div style="display: flex; flex-direction: column; gap: 12px">
+                <div class="slider-card">
+                  <div class="slider-card-header">
+                    <span class="slider-card-title">周邊偏心視角 (Eccentricity)</span>
+                    <span class="slider-value-pill" id="val-eccentricity">°</span>
+                  </div>
+                  <input
+                    type="range"
+                    class="custom-range-slider"
+                    aria-label="周邊偏心視角"
+                    id="slider-eccentricity"
+                    min="5.0"
+                    max="35.0"
+                    step="0.5"
+                    value=""
+                  />
+                  <div class="slider-scale-labels">
+                    <span>5.0° (中央偏近)</span>
+                    <span>20.0°</span>
+                    <span>35.0° (周邊極限)</span>
+                  </div>
+                </div>
+
+                <div class="slider-card">
+                  <div class="slider-card-header">
+                    <span class="slider-card-title">車子大小視角 (Vehicle Size)</span>
+                    <span class="slider-value-pill" id="val-vehicle-size">°</span>
+                  </div>
+                  <input
+                    type="range"
+                    class="custom-range-slider"
+                    aria-label="車輛大小視角"
+                    id="slider-vehicle-size"
+                    min="0.8"
+                    max="5.0"
+                    step="0.1"
+                    value=""
+                  />
+                  <div class="slider-scale-labels">
+                    <span>0.8° (精細難)</span>
+                    <span>2.5° (標準)</span>
+                    <span>5.0° (清晰易)</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+            <section class="training-setting">
+              <div class="training-setting-header">
+                <div>
+                  <h2>5. 對比度控制 (Contrast)</h2>
+                  <p class="training-setting-description">調整底色控制對比，目標物始終為白色</p>
+                </div>
+                <span id="badge-contrast">%</span>
+              </div>
+              <div style="display: flex; flex-direction: column; gap: 12px">
+                <div class="slider-card">
+                  <div class="slider-card-header">
+                    <span class="slider-card-title">
+                      <span>對比度強度</span>
+                      <span class="slider-swatch" id="contrast-preview-swatch"></span>
+                    </span>
+                    <span class="slider-value-pill" id="val-contrast">%</span>
+                  </div>
+                  <input
+                    type="range"
+                    class="custom-range-slider"
+                    aria-label="對比度強度"
+                    id="slider-contrast"
+                    min="5"
+                    max="100"
+                    step="1"
+                    value=""
+                  />
+                  <div class="slider-scale-labels">
+                    <span>5% (極低對比/灰底)</span>
+                    <span>50% (中對比)</span>
+                    <span>100% (高對比/純黑底)</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+            <section class="training-setting training-setting-wide">
+              <div class="training-setting-header">
+                <div>
+                  <h2>6. 刺激呈現方向 (九宮格方位選擇)</h2>
+                  <p class="training-setting-description">
+                    按照空間九宮格方位排列，點擊各方位開關或點擊中央快速全選
+                  </p>
+                </div>
+                <span id="badge-axes">/8 方向啟用</span>
+              </div>
+              <div class="training-direction-compass-grid" id="nine-grid-compass"></div>
+            </section>
+          </div>
+          <footer class="config-actions">
+            <button class="btn btn-primary" id="assessment-start">開始評估</button
+            ><button class="btn btn-primary" id="training-start">開始訓練</button>
+          </footer>
+        </div>
+      </div>
+      <section id="rules" class="config-modal-overlay" hidden>
+        <div class="training-config training-rules config-modal-panel">
+          <header class="training-config-header">
+            <div class="training-config-title">
+              <span class="eyebrow">Rules &amp; Instructions</span>
+              <h1 id="rule-title"></h1>
+            </div>
+            <div class="training-config-header-side">
+              <div id="detail" class="config-summary"></div>
+            </div>
+          </header>
+          <div class="training-config-body training-config-body-single training-rules-body">
+            <section class="training-setting training-setting-wide training-rule-section">
+              <div class="training-setting-header">
+                <div>
+                  <h2>任務目標與操作說明</h2>
+                  <p id="explanation" class="training-setting-description"></p>
+                </div>
+              </div>
+              <ol class="training-rule-list" id="task"></ol>
+            </section>
+          </div>
+          <footer class="config-actions">
+            <button class="btn btn-primary" id="start">開始</button
+            ><button class="btn btn-secondary" id="back">返回修改設定</button>
+          </footer>
+        </div>
+      </section>
+      <section id="results" class="page-content" hidden></section>
+      <canvas id="run" hidden aria-label="周邊視野測驗"></canvas
+      ><output id="status" role="status"></output>
+    </main>
+  </body>
+</html>

@@ -8,3 +8,6 @@ __pycache__/
 *.py[cod]
 *.log
 *.csv
+node_modules/
+src-tauri/target/
+src-tauri/gen/
