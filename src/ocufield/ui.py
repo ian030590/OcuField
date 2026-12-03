@@ -1,3 +1,4 @@
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 import tkinter as tk
@@ -13,7 +14,7 @@ from .logic import (
 )
 from .storage import DEFAULTS, RANGES, downloads_path, load_config, monitor_rect, new_subject_id, save_config, validate_config
 
-FONT = 'Microsoft JhengHei'
+FONT = {'win32': 'Microsoft JhengHei', 'darwin': 'PingFang TC'}.get(sys.platform, 'Noto Sans CJK TC')
 BG, PANEL, CARD, LINE, TEXT, MUTED = '#09090b', '#141417', '#1c1d22', '#454856', '#f4f4f5', '#a1a1aa'
 GREEN, AMBER, RED = '#4ade80', '#fbbf24', '#f87171'
 TABLE_HEADERS = ('題次', '刺激呈現時間', '更新率 (FPS)', '中央目標', '周邊方位', '中央回答', '周邊回答', '作答反應', '判定')
@@ -28,13 +29,14 @@ class App:
         self.root.tk.call('tk', 'scaling', 4 / 3)
         self.root.option_add('*Font', (FONT, 11))
         self.root.update_idletasks()
-        _, _, width, height = monitor_rect(self.root.winfo_id())
+        _, _, width, height = monitor_rect(self.root)
         self.root.geometry(f'{min(1020, int(width * 0.88))}x{min(860, int(height * 0.83))}')
         self.root.minsize(min(720, int(width * 0.85)), min(510, int(height * 0.8)))
         self.root.protocol('WM_DELETE_WINDOW', self.close)
         self.root.report_callback_exception = self.callback_error
         self.root.bind('<Escape>', self.escape)
-        self.root.bind('<MouseWheel>', self.wheel)
+        for event in (('<Button-4>', '<Button-5>') if sys.platform == 'linux' else ('<MouseWheel>',)):
+            self.root.bind(event, self.wheel)
         self.root.bind('<Configure>', self.resize, add='+')
         self.root.bind('<FocusIn>', self.reveal_focus, add='+')
         self.root.bind_class('TButton', '<Return>', lambda event: event.widget.invoke())
@@ -129,7 +131,13 @@ class App:
     def wheel(self, event):
         if isinstance(event.widget, ttk.Treeview):
             return
-        self.canvas.yview_scroll(-int(event.delta / 120), 'units')
+        if sys.platform == 'linux':
+            steps = -1 if event.num == 4 else 1
+        elif sys.platform == 'darwin':
+            steps = -event.delta
+        else:
+            steps = -int(event.delta / 120)
+        self.canvas.yview_scroll(steps, 'units')
 
     def reveal_focus(self, event):
         if not hasattr(self, 'body') or not str(event.widget).startswith(str(self.body) + '.'):
@@ -315,7 +323,7 @@ class App:
     def preview_geometry(self, config):
         return calculate_screen_geometry(
             config['screenWidthCm'], config['screenHeightCm'], config['viewingDistanceCm'],
-            config['targetVisualAngleDeg'], config['vehicleVisualAngleDeg'], monitor_rect(self.root.winfo_id())[2:],
+            config['targetVisualAngleDeg'], config['vehicleVisualAngleDeg'], monitor_rect(self.root)[2:],
         )
 
     def update_geometry(self):
@@ -404,7 +412,7 @@ class App:
         self.buttons(('開始', self.start), ('返回修改設定', self.settings))
 
     def start(self):
-        monitor = monitor_rect(self.root.winfo_id())
+        monitor = monitor_rect(self.root)
         self.run_config = dict(self.config, subjectId=self.subject)
         self.result = None
         self.root.withdraw()

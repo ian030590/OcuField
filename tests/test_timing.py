@@ -56,7 +56,8 @@ def test_timing_invalid_attempts_never_reach_scoring(monkeypatch, outcomes, expe
     window = SimpleNamespace(_hw_handle=123, close=lambda: None)
     visual = SimpleNamespace(Window=lambda **_: window)
     display = SimpleNamespace(
-        size=(2880, 1920), initial_refresh=lambda ms: wait_for_cadence(simulated_flips(repeat(ms)), ms, 24 * ms),
+        size=(2880, 1920), flip=simulated_flips(repeat(NOMINAL_MS)),
+        initial_refresh=lambda ms: wait_for_cadence(simulated_flips(repeat(ms)), ms, 24 * ms),
         close=lambda: None, prepare_answers=lambda *_: None, message=lambda *_: 0,
     )
     monkeypatch.setattr(experiment, 'Display', lambda *_: display)

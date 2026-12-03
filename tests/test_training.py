@@ -53,7 +53,8 @@ def test_escape_discards_only_incomplete_training_block(monkeypatch):
     from ocufield import experiment
     config = validate_config(dict(selectedSubtest=2, selectedMode='training'))
     config['trainingSettings']['2'].update(blocks=2, warmup=True)
-    display = SimpleNamespace(size=(640, 480), close=lambda: None, prepare_answers=lambda *_: None,
+    flips = (frame / 60 for frame in range(61))
+    display = SimpleNamespace(size=(640, 480), flip=lambda: next(flips), close=lambda: None, prepare_answers=lambda *_: None,
                               initial_refresh=lambda *_: None, message=lambda *_, **kwargs: 0)
     monkeypatch.setattr(experiment, 'Display', lambda *_: display)
     monkeypatch.setattr(experiment, 'verify_pixels', lambda _: None)

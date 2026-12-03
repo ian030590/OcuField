@@ -4,17 +4,17 @@ import os
 from subprocess import list2cmdline
 from uuid import uuid4
 
-import win32api
-import win32con
-import win32event
-import win32process
-import win32service
-
 DESKTOP_ENV = 'OCUFIELD_SELF_TEST_DESKTOP'
 DESKTOP_PREFIX = 'OcuField-'
 
 
 def run_on_private_desktop(command):
+    import win32api
+    import win32con
+    import win32event
+    import win32process
+    import win32service
+
     name = DESKTOP_PREFIX + uuid4().hex
     original = win32service.GetThreadDesktop(win32api.GetCurrentThreadId())
     access = win32con.DESKTOP_CREATEWINDOW | win32con.DESKTOP_READOBJECTS
@@ -43,6 +43,10 @@ def run_on_private_desktop(command):
 
 
 def require_private_desktop(expected):
+    import win32api
+    import win32con
+    import win32service
+
     desktop = win32service.GetThreadDesktop(win32api.GetCurrentThreadId())
     if not expected.startswith(DESKTOP_PREFIX) or win32service.GetUserObjectInformation(desktop, win32con.UOI_NAME) != expected:
         raise RuntimeError('Hidden self-test did not start on its private Windows desktop.')

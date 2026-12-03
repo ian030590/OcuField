@@ -1,5 +1,8 @@
 from math import acos, atan2, ceil, cos, floor, hypot, pi, radians, sin, tan
+from functools import lru_cache
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -169,8 +172,31 @@ def noise_image(size, rng):
     return Image.fromarray(pixels)
 
 
+@lru_cache(maxsize=1)
+def font_path():
+    if sys.platform == 'win32':
+        candidates = [Path(os.environ['WINDIR']) / 'Fonts' / 'msjhbd.ttc']
+    elif sys.platform == 'darwin':
+        candidates = [Path('/System/Library/Fonts') / name for name in
+                      ('PingFang.ttc', 'Hiragino Sans GB.ttc', 'STHeiti Medium.ttc')]
+    else:
+        candidates = []
+        try:
+            match = subprocess.check_output(['fc-match', '-f', '%{file}', 'Noto Sans CJK TC:bold'], text=True)
+            if 'cjk' in Path(match).name.lower():
+                candidates.append(Path(match))
+        except (OSError, subprocess.CalledProcessError):
+            pass
+        candidates.extend(Path('/usr/share/fonts/opentype/noto') / name for name in
+                          ('NotoSansCJK-Bold.ttc', 'NotoSansCJK-Regular.ttc'))
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise RuntimeError('找不到顯示中文刺激所需的字型，請安裝繁體中文字型。')
+
+
 def font(size):
-    return ImageFont.truetype(str(Path(os.environ['WINDIR']) / 'Fonts' / 'msjhbd.ttc'), max(10, round(min(size) * .035)))
+    return ImageFont.truetype(str(font_path()), max(10, round(min(size) * .035)))
 
 
 def lines(image, captions, x, y, color='white', anchor='mm'):

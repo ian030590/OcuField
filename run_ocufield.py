@@ -45,7 +45,7 @@ def main():
             setattr(sys, stream, open(os.devnull, 'w', encoding='utf-8'))
     parser = argparse.ArgumentParser(prog='OcuField')
     tests = parser.add_mutually_exclusive_group()
-    tests.add_argument('--self-test', type=Path, metavar='OUTPUT_DIR', help='Run on a private Windows desktop.')
+    tests.add_argument('--self-test', type=Path, metavar='OUTPUT_DIR', help='Run the simulated-timing self-test.')
     tests.add_argument('--self-test-visible', type=Path, metavar='OUTPUT_DIR', help='Run the on-screen timing check.')
     args = parser.parse_args()
     directory = args.self_test or args.self_test_visible
@@ -56,7 +56,7 @@ def main():
             (directory / 'selftest.json').unlink(missing_ok=True)
             error_path = directory / 'selftest-error.txt'
             error_path.unlink(missing_ok=True)
-        if args.self_test is not None:
+        if args.self_test is not None and sys.platform == 'win32':
             from ocufield.private_desktop import DESKTOP_ENV, require_private_desktop, run_on_private_desktop
 
             desktop = os.environ.get(DESKTOP_ENV)
@@ -69,14 +69,16 @@ def main():
                     error_path.write_text(f'Hidden self-test exited with code {exit_code}.\n', encoding='utf-8')
                 return exit_code
             require_private_desktop(desktop)
-        enable_per_monitor_dpi()
+        if sys.platform == 'win32':
+            enable_per_monitor_dpi()
         from ocufield.experiment import runtime, self_test
 
         with runtime(directory) as visual:
             if directory is not None:
                 self_test(visual, directory, verify_timing=args.self_test_visible is not None)
             else:
-                prepare_tk()
+                if sys.platform == 'win32':
+                    prepare_tk()
                 import tkinter as tk
                 from ocufield.ui import App
 
@@ -89,6 +91,9 @@ def main():
         if directory is not None:
             if directory.is_dir():
                 (directory / 'selftest-error.txt').write_text(traceback.format_exc(), encoding='utf-8')
+        elif sys.platform != 'win32':
+            from tkinter import messagebox
+            messagebox.showerror('周邊視野訓練', str(error))
         else:
             ctypes.windll.user32.MessageBoxW(None, str(error), '周邊視野訓練', 0x10)
         return 1

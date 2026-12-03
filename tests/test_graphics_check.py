@@ -51,7 +51,7 @@ def graphics(monkeypatch):
     window = SimpleNamespace(_hw_handle=123, flip=flip, close=lambda: events.append('window closed'))
     visual = SimpleNamespace(Window=lambda **_: window)
     display = SimpleNamespace(
-        size=(5, 4), prepare=prepare, initial_refresh=lambda _: window.flip(),
+        size=(5, 4), prepare=prepare, flip=flip, initial_refresh=lambda _: window.flip(),
         close=lambda: events.append('display closed'),
     )
     monkeypatch.setitem(sys.modules, 'pyglet', SimpleNamespace(gl=gl))

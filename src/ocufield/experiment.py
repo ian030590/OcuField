@@ -5,6 +5,9 @@ from datetime import datetime
 import gc
 import wave
 import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
@@ -17,7 +20,7 @@ from .logic import (
     BLANK_MS, FIXATION_MS, MASK_MS, MAX_TEST_TRIALS, PRACTICE_TRIALS,
     CENTER_CHOICES, COLORS, FIELD_AXES, SUBTEST_TITLES, center_target, practice_decision, target_slots, training_values, Staircase, background_value, calculate_screen_geometry, estimate_threshold_ms,
     fastest_correct_stimulus_ms, fixed, formal_trial_decision, frames_to_ms, js_round,
-    ms_to_frames, round_ms, update_staircase,
+    measure_refresh, ms_to_frames, round_ms, update_staircase,
 )
 from .storage import monitor_refresh_hz, validate_config
 from .timing import (
@@ -36,19 +39,32 @@ class GraphicsCheckError(RuntimeError):
 @contextmanager
 def runtime(scratch_dir=None):
     with TemporaryDirectory(prefix='ocufield-', dir=scratch_dir) as scratch:
-        previous = os.environ['APPDATA']
+        home_key = 'APPDATA' if sys.platform == 'win32' else 'HOME'
+        previous = os.environ.get(home_key)
         previous_mpl = os.environ.get('MPLCONFIGDIR')
-        os.environ['APPDATA'] = scratch
+        use_default_xauth = sys.platform == 'linux' and 'XAUTHORITY' not in os.environ
+        if use_default_xauth:
+            os.environ['XAUTHORITY'] = str(Path.home() / '.Xauthority')
         os.environ['MPLCONFIGDIR'] = scratch
         try:
-            from psychopy import prefs
-            prefs.connections['checkForUpdates'] = False
-            prefs.connections['allowUsageStats'] = False
-            prefs.hardware['highDPI'] = 0
-            from psychopy import visual
-        finally:
-            os.environ['APPDATA'] = previous
-        try:
+            os.environ[home_key] = scratch
+            try:
+                if sys.platform == 'darwin':
+                    import pyglet.canvas
+                    if not pyglet.canvas.get_display().get_screens():
+                        raise RuntimeError('No screens available.')
+                from psychopy import prefs
+                prefs.connections['checkForUpdates'] = False
+                prefs.connections['allowUsageStats'] = False
+                prefs.hardware['highDPI'] = 0
+                from psychopy import visual
+            finally:
+                if use_default_xauth:
+                    del os.environ['XAUTHORITY']
+                if previous is None:
+                    os.environ.pop(home_key, None)
+                else:
+                    os.environ[home_key] = previous
             yield visual
         finally:
             if previous_mpl is None:
@@ -80,6 +96,23 @@ class CursorSamples:
         ]
 
 
+def framebuffer_point(x, y, window_size, framebuffer):
+    w, h = window_size
+    return round(x * framebuffer[0] / w), round((h - y) * framebuffer[1] / h)
+
+
+class PointerSamples:
+    def __init__(self, capacity, display):
+        self.display = display
+        self.samples = [None] * capacity
+
+    def read(self, index, timestamp):
+        self.samples[index] = (*self.display.pointer, timestamp)
+
+    def trajectory(self, start):
+        return [dict(x=x, y=y, t=js_round((when - start) * 1000)) for x, y, when in self.samples]
+
+
 class Display:
     def __init__(self, window, fullscreen):
         from pyglet.window import key, mouse
@@ -102,12 +135,18 @@ class Display:
                                   on_mouse_press=self.on_press, on_mouse_release=self.on_release)
         if fullscreen:
             self.handle.push_handlers(on_deactivate=self.cancel)
-        self.user32 = ctypes.windll.user32
-        self.user32.GetClientRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
-        self.user32.ClientToScreen.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.POINT))
-        hwnd = window._hw_handle
-        rect = wintypes.RECT()
-        if not self.user32.GetClientRect(hwnd, ctypes.byref(rect)) or self.size != (rect.right, rect.bottom):
+        if sys.platform == 'win32':
+            self.user32 = ctypes.windll.user32
+            self.user32.GetClientRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+            self.user32.ClientToScreen.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.POINT))
+            hwnd = window._hw_handle
+            rect = wintypes.RECT()
+            consistent = self.user32.GetClientRect(hwnd, ctypes.byref(rect)) and self.size == (rect.right, rect.bottom)
+        else:
+            consistent = self.size == self.handle.get_framebuffer_size()
+            self.pointer = self.size[0] // 2, self.size[1] // 2
+            self.handle.push_handlers(on_mouse_motion=self.on_motion, on_mouse_drag=self.on_motion)
+        if not consistent:
             raise RuntimeError('視窗影格與螢幕實體像素不一致')
         self.resources = ExitStack()
 
@@ -142,14 +181,23 @@ class Display:
         if symbol == self.escape:
             return self.cancel()
 
+    def on_motion(self, x, y, *args):
+        self.pointer = framebuffer_point(x, y, self.handle.get_size(), self.size)
+
+    def event_point(self, x, y):
+        if sys.platform == 'win32':
+            return x, self.size[1] - y
+        self.on_motion(x, y)
+        return self.pointer
+
     def on_press(self, x, y, button, modifiers):
         if self.responding and button == self.left_button:
-            self.responses.append((True, x, self.size[1] - y, self.clock()))
+            self.responses.append((True, *self.event_point(x, y), self.clock()))
             return True
 
     def on_release(self, x, y, button, modifiers):
         if self.responding and button == self.left_button:
-            self.responses.append((False, x, self.size[1] - y, self.clock()))
+            self.responses.append((False, *self.event_point(x, y), self.clock()))
             return True
 
     def flip(self):
@@ -169,6 +217,8 @@ class Display:
         return wait_for_cadence(lambda: self.show_frame(draw), nominal_ms, FIXATION_MS)
 
     def track_origin(self):
+        if sys.platform != 'win32':
+            return None
         origin = wintypes.POINT()
         if not self.user32.ClientToScreen(self.window._hw_handle, ctypes.byref(origin)):
             raise OSError('無法取得視窗的螢幕座標')
@@ -176,10 +226,15 @@ class Display:
 
     def response(self, screen, scripted, trajectory, origin, tracking_start):
         draw, boxes = screen
-        read_cursor = self.user32.GetCursorPos
-        point = wintypes.POINT()
-        point_pointer = ctypes.byref(point)
-        self.user32.SetCursorPos(origin.x + self.size[0] // 2, origin.y + self.size[1] // 2)
+        if sys.platform == 'win32':
+            read_cursor = self.user32.GetCursorPos
+            point = wintypes.POINT()
+            point_pointer = ctypes.byref(point)
+            self.user32.SetCursorPos(origin.x + self.size[0] // 2, origin.y + self.size[1] // 2)
+        else:
+            w, h = self.handle.get_size()
+            self.handle.set_mouse_position(w // 2, h // 2)
+            self.on_motion(w // 2, h // 2)
         self.handle.set_mouse_visible(True)
         self.responding = True
         pressed = None
@@ -188,8 +243,12 @@ class Display:
             self.responses.clear()
             timestamp = onset
             while True:
-                read_cursor(point_pointer)
-                trajectory.append(dict(x=point.x - origin.x, y=point.y - origin.y,
+                if sys.platform == 'win32':
+                    read_cursor(point_pointer)
+                    x, y = point.x - origin.x, point.y - origin.y
+                else:
+                    x, y = self.pointer
+                trajectory.append(dict(x=x, y=y,
                                        t=js_round((timestamp - tracking_start) * 1000)))
                 if scripted is not None and timestamp > onset:
                     return scripted, onset, timestamp
@@ -218,7 +277,6 @@ class Display:
 
 
 def make_ding(resources):
-    import winsound
     directory = resources.enter_context(TemporaryDirectory())
     path = Path(directory) / 'ding.wav'
     time = np.arange(8820) / 44100
@@ -226,6 +284,10 @@ def make_ding(resources):
     with wave.open(str(path), 'wb') as file:
         file.setparams((1, 2, 44100, 0, 'NONE', ''))
         file.writeframes((samples * 14000).astype('<i2').tobytes())
+    if sys.platform != 'win32':
+        player = shutil.which('afplay') if sys.platform == 'darwin' else shutil.which('paplay') or shutil.which('aplay')
+        return (lambda: subprocess.Popen([player, str(path)])) if player else (lambda: None)
+    import winsound
     resources.callback(winsound.PlaySound, None, 0)
     return lambda: winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC)
 
@@ -247,9 +309,10 @@ def trial(display, config, run, geometry, practice, number, rng, noise_rng, scri
                                      intensity=training.get('intensity', 255))
     frames = ms_to_frames(300 if subtest == 3 else 250, run.refreshMs) if practice else run.durationFrames
     origin = display.track_origin()
-    stimulus_samples = CursorSamples(frames, origin)
+    samples, source = (CursorSamples, origin) if sys.platform == 'win32' else (PointerSamples, display)
+    stimulus_samples = samples(frames, source)
     mask_frames = ms_to_frames(MASK_MS, run.refreshMs)
-    mask_samples = CursorSamples(mask_frames, origin)
+    mask_samples = samples(mask_frames, source)
     stimulus_indices = iter(range(1, frames))
     show = display.show_frame
     with ExitStack() as resources:
@@ -357,7 +420,13 @@ def run_experiment(visual, config, *, fullscreen=True, scripted=False, size=(192
             config['screenWidthCm'], config['screenHeightCm'], config['viewingDistanceCm'],
             config['targetVisualAngleDeg'], config['vehicleVisualAngleDeg'], display.size,
         )
-        nominal_hz = display.SIMULATED_HZ if hidden_test else monitor_refresh_hz(window._hw_handle)
+        if hidden_test:
+            nominal_hz = display.SIMULATED_HZ
+        elif sys.platform == 'win32':
+            nominal_hz = monitor_refresh_hz(window._hw_handle)
+        else:
+            flips = [display.flip() for _ in range(61)]
+            _, nominal_hz = measure_refresh([(b - a) * 1000 for a, b in zip(flips, flips[1:])], discard=10)
         run = Staircase(round_ms(1000 / nominal_hz))
         trials = []
         aborted = False
@@ -537,7 +606,7 @@ def self_test(visual, directory, *, verify_timing=True):
     reports = []
     timing = dict(timingVerified=verify_timing)
     if not verify_timing:
-        timing['timingReason'] = 'The private desktop uses simulated flip timestamps and skips physical display cadence measurement.'
+        timing['timingReason'] = 'The scripted self-test uses simulated flip timestamps and skips physical display cadence measurement.'
     for subtest in (1, 2, 3):
         config = validate_config(dict(selectedSubtest=subtest, selectedTrialCount=3, stopConditionType='fixed_trials'))
         config['subjectId'] = 'SUBJ_TEST01'

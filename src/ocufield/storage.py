@@ -8,6 +8,8 @@ from secrets import choice
 from string import ascii_uppercase, digits
 from tempfile import NamedTemporaryFile
 import uuid
+import subprocess
+import sys
 
 from .logic import AXES, TRAINING_FIELDS, training_defaults
 
@@ -29,7 +31,13 @@ def new_subject_id():
 
 
 def config_path():
-    return Path(os.environ['APPDATA']) / 'OcuField' / 'config.json'
+    if sys.platform == 'win32':
+        base = Path(os.environ['APPDATA'])
+    elif sys.platform == 'darwin':
+        base = Path.home() / 'Library' / 'Application Support'
+    else:
+        base = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+    return base / 'OcuField' / 'config.json'
 
 
 def validate_config(data):
@@ -94,7 +102,10 @@ def write_file(path, content, *, replace=True):
                 pending.replace(path)
             else:
                 try:
-                    pending.rename(path)
+                    if sys.platform == 'win32':
+                        pending.rename(path)
+                    else:
+                        os.link(pending, path)
                 except FileExistsError:
                     if path.read_bytes() != content:
                         raise
@@ -104,6 +115,15 @@ def write_file(path, content, *, replace=True):
 
 
 def downloads_path():
+    if sys.platform == 'linux':
+        try:
+            result = subprocess.run(['xdg-user-dir', 'DOWNLOAD'], capture_output=True, text=True, check=True)
+            if Path(result.stdout.strip()).is_absolute():
+                return Path(result.stdout.strip())
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    if sys.platform != 'win32':
+        return Path.home() / 'Downloads'
     guid = (ctypes.c_ubyte * 16).from_buffer_copy(
         uuid.UUID('374de290-123f-4565-9164-39c4925e467b').bytes_le
     )
@@ -120,7 +140,17 @@ def downloads_path():
         ctypes.windll.ole32.CoTaskMemFree(result)
 
 
-def monitor_rect(hwnd):
+def monitor_rect(root):
+    if sys.platform != 'win32':
+        import pyglet
+        display = pyglet.canvas.get_display()
+        x = root.winfo_rootx() + root.winfo_width() / 2
+        y = root.winfo_rooty() + root.winfo_height() / 2
+        screen = next((s for s in display.get_screens() if s.x <= x < s.x + s.width
+                       and s.y <= y < s.y + s.height), display.get_default_screen())
+        return screen.x, screen.y, screen.width, screen.height
+
+    hwnd = root.winfo_id()
     class MonitorInfo(ctypes.Structure):
         _fields_ = [('size', wintypes.DWORD), ('monitor', wintypes.RECT),
                     ('work', wintypes.RECT), ('flags', wintypes.DWORD)]

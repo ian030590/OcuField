@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  windows:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -49,16 +49,80 @@ jobs:
             }
           }
           throw "Unexpected OcuField self-test result (exit code $($process.ExitCode))."
+      - name: Build installer
+        shell: bash
+        run: |
+          version="0.0.0-$(git rev-parse --short HEAD)"
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then version=${GITHUB_REF_NAME#v}; fi
+          if ! compiler=$(command -v iscc); then
+            compiler="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+            if [[ ! -x "$compiler" ]]; then
+              choco install innosetup -y --no-progress
+            fi
+          fi
+          "$compiler" "-DVersion=$version" packaging/OcuField.iss
       - uses: actions/upload-artifact@v4
         with:
-          name: OcuField
-          path: dist/OcuField.exe
+          name: windows
+          path: dist/*.exe
           if-no-files-found: error
-          overwrite: true
+
+  posix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.10'
+      - name: Install Linux display and wx libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libglu1-mesa libgtk-3-0 libwebkit2gtk-4.0-37 libnotify4 libsdl2-2.0-0 libsm6 libxinerama1 libxxf86vm1 tk8.6 fonts-noto-cjk
+      - name: Install locked dependencies
+        run: |
+          python -m venv .venv
+          source .venv/bin/activate
+          python -m pip install --no-deps -r requirements.lock
+          if [[ $RUNNER_OS == macOS ]]; then
+            test "$(uname -m)" = arm64
+            python -m pip install --no-deps macholib==1.16.3
+          else
+            wheel=wxpython-4.3.2+ubuntu2204-cp310-cp310-linux_x86_64.whl
+            hash=e53f28e2b96d000bcf7486be910668630bb8903715db270fd2b88d45a632bd66
+            extras=https://extras.wxpython.org/wxPython4/extras/linux/gtk3/ubuntu-22.04
+            release=https://github.com/wxWidgets/Phoenix/releases/download/wxPython-4.3.2
+            python -m pip install --no-deps "$extras/$wheel#sha256=$hash" ||
+              python -m pip install --no-deps "$release/$wheel#sha256=$hash"
+          fi
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Run public tests
+        run: |
+          if [[ $RUNNER_OS == Linux ]]; then xvfb-run -a python -m pytest tests; else python -m pytest tests; fi
+      - run: bash build.sh
+      - run: bash packaging/check-selftest.sh
+      - name: Build installer
+        run: |
+          version="0.0.0-$(git rev-parse --short HEAD)"
+          if [[ $GITHUB_REF == refs/tags/v* ]]; then version=${GITHUB_REF_NAME#v}; fi
+          bash packaging/installer.sh "$version"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ runner.os }}
+          path: |
+            dist/*.dmg
+            dist/*.deb
+          if-no-files-found: error
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [windows, posix]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -68,15 +132,16 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: OcuField
+          merge-multiple: true
       - name: Publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          sha256sum OcuField.exe > OcuField.exe.sha256
+          assets=(OcuField.exe OcuField-Setup-*.exe *.dmg *.deb LICENSE)
+          sha256sum "${assets[@]}" > SHA256SUMS
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" OcuField.exe OcuField.exe.sha256 LICENSE --clobber
+            gh release upload "$RELEASE_TAG" "${assets[@]}" SHA256SUMS --clobber
           else
-            gh release create "$RELEASE_TAG" OcuField.exe OcuField.exe.sha256 LICENSE --verify-tag --generate-notes
+            gh release create "$RELEASE_TAG" "${assets[@]}" SHA256SUMS --verify-tag --generate-notes
           fi

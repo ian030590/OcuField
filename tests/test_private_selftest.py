@@ -3,11 +3,14 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
+import pytest
+
 import run_ocufield
 from ocufield import private_desktop
 from ocufield.experiment import Display, HiddenSelfTestDisplay
 
 
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows private desktop')
 def test_default_selftest_relaunches_before_gui_setup(monkeypatch):
     def prevent_gui():
         raise AssertionError('Parent reached GUI setup')
@@ -30,6 +33,7 @@ def test_default_selftest_relaunches_before_gui_setup(monkeypatch):
         assert '37' in (output / 'selftest-error.txt').read_text(encoding='utf-8')
 
 
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows private desktop')
 def test_child_on_wrong_desktop_exits_before_gui_setup(monkeypatch):
     reached_gui = []
     monkeypatch.setattr(run_ocufield, 'enable_per_monitor_dpi', lambda: reached_gui.append(True))

@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=OcuField
+Exec=/usr/bin/ocufield
+Terminal=false
+Categories=Science;Education;
